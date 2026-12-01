@@ -109,6 +109,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	if errValidate := cfg.ValidateModelPricing(); errValidate != nil {
 		return nil, errValidate
 	}
+	if errAntigravity := cfg.Antigravity.Validate(); errAntigravity != nil {
+		return nil, errAntigravity
+	}
 	if cfg.Discovery.ServiceType == "" {
 		cfg.Discovery.ServiceType = DefaultDiscoveryServiceType
 	}
