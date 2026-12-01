@@ -95,8 +95,8 @@ func TestManagerSessionAffinityPreservesBindingAcrossHigherPriorityRecovery(t *t
 			}
 
 			expireSessionAffinityPriorityModelCooldown(t, manager, highID, model)
-			if got := pick(opts); got.ID != highID {
-				t.Fatalf("binding after higher-priority recovery = %q, want preempted %q", got.ID, highID)
+			if got := pick(opts); got.ID != lowID {
+				t.Fatalf("binding after higher-priority recovery = %q, want sticky %q", got.ID, lowID)
 			}
 
 			newSessionOpts := cliproxyexecutor.Options{Metadata: map[string]any{
@@ -319,8 +319,8 @@ func TestManagerSessionAffinityRebindOnQuotaPreservesBindingAcrossTransientFailo
 			})
 
 			expireSessionAffinityPriorityModelCooldown(t, manager, highID, model)
-			if got := pick(opts); got.ID != highID {
-				t.Fatalf("binding after quota recovery = %q, want preempted %q", got.ID, highID)
+			if got := pick(opts); got.ID != lowID {
+				t.Fatalf("binding after quota recovery = %q, want sticky %q", got.ID, lowID)
 			}
 
 			// Auth failure (403) on a new session must also rebind and stay bound.
@@ -349,8 +349,8 @@ func TestManagerSessionAffinityRebindOnQuotaPreservesBindingAcrossTransientFailo
 				Options:  authFailOpts,
 			})
 			expireSessionAffinityPriorityModelCooldown(t, manager, highID, model)
-			if got := pick(authFailOpts); got.ID != highID {
-				t.Fatalf("binding after auth error recovery = %q, want preempted %q", got.ID, highID)
+			if got := pick(authFailOpts); got.ID != lowID {
+				t.Fatalf("binding after auth error recovery = %q, want sticky %q", got.ID, lowID)
 			}
 		})
 	}
@@ -456,8 +456,8 @@ func TestManagerSessionAffinityRebindOnQuotaLCPPreservesBindingAcrossTransientFa
 	expireSessionAffinityPriorityModelCooldown(t, manager, highID, model)
 	turn5 := makeTurnOpts(`{"messages":[{"role":"user","content":"turn 1 hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"turn 2 question"},{"role":"assistant","content":"turn 2 answer"},{"role":"user","content":"turn 3 follow-up"},{"role":"assistant","content":"turn 3 answer"},{"role":"user","content":"turn 4 quota"},{"role":"assistant","content":"turn 4 answer"},{"role":"user","content":"turn 5 after quota recovery"}]}`)
 	got5, _, errPick := manager.pickNext(ctx, provider, model, turn5, nil)
-	if errPick != nil || got5 == nil || got5.ID != highID {
-		t.Fatalf("turn 5 pick after quota recovery = %v (err=%v), want preempted %q", got5, errPick, highID)
+	if errPick != nil || got5 == nil || got5.ID != lowID {
+		t.Fatalf("turn 5 pick after quota recovery = %v (err=%v), want sticky %q", got5, errPick, lowID)
 	}
 }
 
@@ -766,8 +766,8 @@ func TestManagerExecuteAndStreamRebindOnQuotaEndToEnd(t *testing.T) {
 				expireSessionAffinityPriorityModelCooldown(t, manager, highID, model)
 			}
 			resp, errExec = manager.Execute(ctx, []string{provider}, req, opts)
-			if errExec != nil || string(resp.Payload) != highID {
-				t.Fatalf("Execute after quota recovery = %q (err=%v), want preempted %q", string(resp.Payload), errExec, highID)
+			if errExec != nil || string(resp.Payload) != midID {
+				t.Fatalf("Execute after quota recovery = %q (err=%v), want sticky %q", string(resp.Payload), errExec, midID)
 			}
 		})
 	}
@@ -1410,64 +1410,5 @@ func TestManagerSessionAffinityRebindOnNeverSingleAuthDisabledOrModelRemovedRetu
 	}
 	if !errors.As(errExec, &authErr) || authErr == nil || authErr.Code != "session_auth_unavailable" {
 		t.Fatalf("Execute model-removed bound auth error = %v, want session_auth_unavailable", errExec)
-	}
-}
-
-func TestSessionAffinityPriorityPreemptionAcrossModesAndPaths(t *testing.T) {
-	for _, rebindOn := range []string{SessionAffinityRebindOnAny, SessionAffinityRebindOnQuota, SessionAffinityRebindOnNever} {
-		t.Run(rebindOn, func(t *testing.T) {
-			ctx := context.Background()
-			selector := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{
-				Fallback: &RoundRobinSelector{},
-				TTL:      time.Hour,
-				RebindOn: rebindOn,
-			})
-			defer selector.Stop()
-
-			highDown := &Auth{ID: "high", Status: StatusError, Unavailable: true, NextRetryAfter: time.Now().Add(time.Minute), Attributes: map[string]string{"priority": "1"}}
-			highUp := &Auth{ID: "high", Status: StatusActive, Attributes: map[string]string{"priority": "1"}}
-			low := &Auth{ID: "low", Status: StatusActive, Attributes: map[string]string{"priority": "0"}}
-
-			// 1. Primary session key path: cold bind to low while high is down, then preempt to high when high recovers.
-			primaryOpts := cliproxyexecutor.Options{Headers: http.Header{"Session-Id": []string{"primary-sess"}}}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", primaryOpts, []*Auth{highDown, low}); errPick != nil || got == nil || got.ID != "low" {
-				t.Fatalf("primary cold pick = %v (err=%v), want low", got, errPick)
-			}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", primaryOpts, []*Auth{highUp, low}); errPick != nil || got == nil || got.ID != "high" {
-				t.Fatalf("primary preempted pick = %v (err=%v), want high", got, errPick)
-			}
-
-			// 2. Fallback key path: cold bind conversation to low while high is down, then preempt to high with prompt_cache_key + conversation.
-			fbInit := cliproxyexecutor.Options{OriginalRequest: []byte(`{"conversation":"conv-preempt-1"}`)}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", fbInit, []*Auth{highDown, low}); errPick != nil || got == nil || got.ID != "low" {
-				t.Fatalf("fallback cold pick = %v (err=%v), want low", got, errPick)
-			}
-			fbLookup := cliproxyexecutor.Options{OriginalRequest: []byte(`{"prompt_cache_key":"pck-preempt-1","conversation":"conv-preempt-1"}`)}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", fbLookup, []*Auth{highUp, low}); errPick != nil || got == nil || got.ID != "high" {
-				t.Fatalf("fallback preempted pick = %v (err=%v), want high", got, errPick)
-			}
-			// Subsequent lookup on primary prompt_cache_key must now be bound to high (even if high is still up).
-			if bound, ok := selector.cache.Get("openai::pck:pck-preempt-1::gpt-5"); !ok || bound != "high" {
-				t.Fatalf("fallback preempted binding = %q (ok=%v), want high", bound, ok)
-			}
-
-			// 3. LCP path: cold bind to low while high is down, then preempt to high on turn 2 when high recovers.
-			lcpTurn1 := cliproxyexecutor.Options{
-				SourceFormat:    sdktranslator.FormatOpenAI,
-				OriginalRequest: []byte(`{"messages":[{"role":"user","content":"hello lcp preempt"}]}`),
-				Metadata:        map[string]any{cliproxyexecutor.CallerScopeMetadataKey: "caller-preempt"},
-			}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", lcpTurn1, []*Auth{highDown, low}); errPick != nil || got == nil || got.ID != "low" {
-				t.Fatalf("LCP cold pick = %v (err=%v), want low", got, errPick)
-			}
-			lcpTurn2 := cliproxyexecutor.Options{
-				SourceFormat:    sdktranslator.FormatOpenAI,
-				OriginalRequest: []byte(`{"messages":[{"role":"user","content":"hello lcp preempt"},{"role":"assistant","content":"ack"},{"role":"user","content":"turn 2"}]}`),
-				Metadata:        map[string]any{cliproxyexecutor.CallerScopeMetadataKey: "caller-preempt"},
-			}
-			if got, errPick := selector.Pick(ctx, "openai", "gpt-5", lcpTurn2, []*Auth{highUp, low}); errPick != nil || got == nil || got.ID != "high" {
-				t.Fatalf("LCP preempted pick = %v (err=%v), want high", got, errPick)
-			}
-		})
 	}
 }

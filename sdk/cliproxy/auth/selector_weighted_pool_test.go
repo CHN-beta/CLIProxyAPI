@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -154,10 +155,71 @@ func TestWeightedPoolKeysAndCapacity(t *testing.T) {
 	current.finish(true)
 }
 
+func TestManagerWeightedPriorityPoolIsolation(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		for _, pinned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mixed=%t/pinned=%t", mixed, pinned), func(t *testing.T) {
+				weighted := &WeightedRoundRobinSelector{}
+				selector := NewSessionAffinitySelector(weighted)
+				t.Cleanup(selector.Stop)
+				manager := NewManager(nil, selector, nil)
+				const provider, model = "pool-isolation", "pool-model"
+				manager.RegisterExecutor(schedulerTestExecutor{provider: provider})
+				auths := []*Auth{
+					{ID: t.Name() + "-a", Attributes: map[string]string{"priority": "0"}},
+					{ID: t.Name() + "-b", Attributes: map[string]string{"priority": "1", AttributeWeight: "3"}},
+					{ID: t.Name() + "-c", Attributes: map[string]string{"priority": "1", AttributeWeight: "1"}},
+				}
+				for _, auth := range auths {
+					auth.Provider, auth.Status = provider, StatusActive
+					registry.GetGlobalRegistry().RegisterClient(auth.ID, provider, []*registry.ModelInfo{{ID: model}})
+					t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+					if _, errRegister := manager.Register(WithSkipPersist(t.Context()), auth); errRegister != nil {
+						t.Fatal(errRegister)
+					}
+				}
+				namespace := provider
+				if mixed {
+					namespace = "mixed"
+				}
+				sticky := cliproxyexecutor.Options{Headers: http.Header{"Session_id": {"priority-bound"}}, Metadata: map[string]any{}}
+				id := CanonicalSessionID(sticky.Headers, nil, nil)
+				selector.cache.Set(namespace+"::"+id+"::"+model, auths[0].ID)
+				if pinned {
+					sticky.Metadata[cliproxyexecutor.PinnedAuthMetadataKey] = auths[0].ID
+				}
+				counts := map[string]int{}
+				for i := range 1200 {
+					for _, bound := range []bool{true, false} {
+						opts := sticky
+						if !bound {
+							opts = cliproxyexecutor.Options{Headers: http.Header{"Session_id": {fmt.Sprintf("fresh-%d", i)}}}
+						}
+						var auth *Auth
+						var errPick error
+						if mixed {
+							auth, _, _, errPick = manager.pickNextMixedLegacy(t.Context(), []string{provider}, model, opts, nil)
+						} else {
+							auth, _, errPick = manager.pickNextLegacy(t.Context(), provider, model, opts, nil)
+						}
+						if errPick != nil || auth == nil || (bound && auth.ID != auths[0].ID) || (!bound && auth.ID == auths[0].ID) {
+							t.Fatalf("request %d bound=%t: auth=%v err=%v", i, bound, auth, errPick)
+						}
+						if !bound && i >= 200 {
+							counts[auth.ID]++
+						}
+					}
+				}
+				if counts[auths[1].ID] != 750 || counts[auths[2].ID] != 250 {
+					t.Fatalf("manager cross-priority distribution = %v, want 750:250", counts)
+				}
+			})
+		}
+	}
+}
+
 func TestWeightedSessionAffinityPoolIsolation(t *testing.T) {
-	// "priority" is not exercised here: affinity bindings below an available higher
-	// priority tier are preempted instead of pinned.
-	for _, reason := range []string{"websocket", "retry-exclusion", "cooldown"} {
+	for _, reason := range []string{"priority", "websocket", "retry-exclusion", "cooldown"} {
 		for _, weights := range [][2]int{{1, 1}, {3, 1}, {1, 3}, {5, 2}} {
 			t.Run(fmt.Sprintf("%s/%d:%d", reason, weights[0], weights[1]), func(t *testing.T) {
 				weighted := &WeightedRoundRobinSelector{}
@@ -170,6 +232,9 @@ func TestWeightedSessionAffinityPoolIsolation(t *testing.T) {
 				}
 				ctx := t.Context()
 				switch reason {
+				case "priority":
+					auths[1].Attributes["priority"] = "1"
+					auths[2].Attributes["priority"] = "1"
 				case "websocket":
 					ctx = cliproxyexecutor.WithDownstreamWebsocket(ctx)
 					auths[1].Attributes["websockets"] = "true"

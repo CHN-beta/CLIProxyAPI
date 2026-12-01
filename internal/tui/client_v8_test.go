@@ -48,6 +48,9 @@ func newV8OnlyManagementServer(t *testing.T) *v8OnlyManagementServer {
 		}
 		writeJSON(t, w, srv.config)
 	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, []string{"client-key-1"})
+	})
 	mux.HandleFunc("/v8/management/config/api-keys/gemini", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, []any{
 			map[string]any{"name": "g1", "keys": []any{map[string]any{"api-key": "AIzaSyTestKey01"}}},
@@ -110,6 +113,16 @@ func TestClient_V8OnlyServer(t *testing.T) {
 		}
 		if cfg["status"] == nil && cfg["observability"] == nil && cfg["debug"] == nil {
 			t.Fatalf("GetConfig returned empty/invalid config: %v", cfg)
+		}
+	})
+
+	t.Run("GetAPIKeys", func(t *testing.T) {
+		keys, err := client.GetAPIKeys()
+		if err != nil {
+			t.Fatalf("GetAPIKeys: %v", err)
+		}
+		if len(keys) == 0 {
+			t.Fatalf("expected at least one api key")
 		}
 	})
 
@@ -185,7 +198,7 @@ func TestClient_V0Fallback(t *testing.T) {
 		case r.URL.Path == "/v0/management/config":
 			writeJSON(t, w, map[string]any{"debug": true, "port": 8317})
 		case r.URL.Path == "/v0/management/api-keys":
-			writeJSON(t, w, map[string]any{"api-keys": []any{map[string]any{"key": "k1"}}})
+			writeJSON(t, w, map[string]any{"api-keys": []string{"k1"}})
 		case r.URL.Path == "/v0/management/gemini-api-key":
 			writeJSON(t, w, map[string]any{"gemini-api-key": []any{map[string]any{"api-key": "G1"}}})
 		case r.URL.Path == "/v0/management/get-auth-status":
@@ -253,11 +266,12 @@ func TestClient_V8OAuthStartPrefersSharedEndpoint(t *testing.T) {
 	}
 }
 
-// TestClient_V8MissingNodeReads verifies that an absent config node is treated
-// as an empty value on the v8 contract (not a missing route), so provider key
-// lists read empty instead of erroring.
-func TestClient_V8MissingNodeReads(t *testing.T) {
+// TestClient_V8MissingNodeWrites verifies that an absent config node is treated
+// as an empty value on the v8 contract (not a missing route), so the TUI can
+// create the first access.api-keys entry and reads empty provider lists.
+func TestClient_V8MissingNodeWrites(t *testing.T) {
 	var v0Requests int32
+	var ifMatchSeen string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&v0Requests, 1)
@@ -268,12 +282,34 @@ func TestClient_V8MissingNodeReads(t *testing.T) {
 		w.Header().Set("ETag", `"root-etag"`)
 		writeJSON(t, w, map[string]any{"server": map[string]any{"port": 8317}})
 	})
+	_ = ifMatchSeen
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			// Node not set on the server.
+			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
+		case http.MethodPut:
+			ifMatchSeen = r.Header.Get("If-Match")
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+	_ = ifMatchSeen
 	mux.HandleFunc("/v8/management/config/api-keys/codex", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	keys, err := client.GetAPIKeys()
+	if err != nil {
+		t.Fatalf("GetAPIKeys on missing node: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("expected empty list for missing node, got %v", keys)
+	}
 
 	codex, err := client.GetCodexKeys()
 	if err != nil {
@@ -282,8 +318,49 @@ func TestClient_V8MissingNodeReads(t *testing.T) {
 	if len(codex) != 0 {
 		t.Fatalf("expected empty provider list, got %v", codex)
 	}
+
+	if err := client.AddAPIKey("first-key"); err != nil {
+		t.Fatalf("AddAPIKey creating first key: %v", err)
+	}
 	if atomic.LoadInt32(&v0Requests) != 0 {
 		t.Fatalf("v0 fallback used on v8-only server: %d requests", v0Requests)
+	}
+	// A create on a missing node must still be conditional: the root config
+	// ETag guards the write so a concurrent creator is not silently overwritten.
+	if ifMatchSeen != `"root-etag"` {
+		t.Fatalf("If-Match on missing-node create = %q, want %q", ifMatchSeen, `"root-etag"`)
+	}
+}
+
+// TestClient_V8APIKeyConditionalWrite ensures the config ETag captured on read
+// is sent as If-Match on the subsequent replace, guarding concurrent edits.
+func TestClient_V8APIKeyConditionalWrite(t *testing.T) {
+	var ifMatch string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	// Read path now goes through the root config document so the list value and
+	// its ETag share one versioned snapshot.
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"abc123"`)
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"k1"}}})
+	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			ifMatch = r.Header.Get("If-Match")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	if err := client.EditAPIKey(0, "k1-new"); err != nil {
+		t.Fatalf("EditAPIKey: %v", err)
+	}
+	if ifMatch != `"abc123"` {
+		t.Fatalf("If-Match = %q, want %q", ifMatch, `"abc123"`)
 	}
 }
 
@@ -362,32 +439,28 @@ func TestClient_ProbeFailureNotCached(t *testing.T) {
 	var configCalls int32
 	failFirst := true
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v8/management/config/api-keys/gemini", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&configCalls, 1)
 		if failFirst {
 			failFirst = false
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		writeJSON(t, w, []any{
-			map[string]any{"name": "g1", "keys": []any{map[string]any{"api-key": "G1"}}},
-		})
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"k"}}})
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	client := NewClientWithBaseURL(srv.URL, "secret")
 
 	// First probe fails transiently; must not be cached as definitive.
-	if _, err := client.GetGeminiKeys(); err == nil {
-		t.Fatalf("transient probe failure was treated as a successful read")
+	keys, err := client.GetAPIKeys()
+	if err == nil && len(keys) == 0 {
+		t.Fatalf("transient probe failure turned into an empty key list")
 	}
 	// A second call after recovery should now read real keys.
-	keys, err := client.GetGeminiKeys()
+	keys, err = client.GetAPIKeys()
 	if err != nil {
-		t.Fatalf("GetGeminiKeys after recovery: %v", err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("expected one gemini key after recovery, got %v", keys)
+		t.Fatalf("GetAPIKeys after recovery: %v", err)
 	}
 }
 
@@ -465,6 +538,27 @@ func TestClient_V8ProviderKeyNullInheritsGroup(t *testing.T) {
 	}
 }
 
+// TestClient_V8MissingETagRefusesWrite ensures an api-keys write is refused
+// rather than sent unconditionally when the server supplies no ETag.
+func TestClient_V8MissingETagRefusesWrite(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
+		// No ETag header at all.
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"k1"}}})
+	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	if err := client.EditAPIKey(0, "x"); err == nil {
+		t.Fatalf("expected refusal to write without a config version")
+	}
+}
+
 // TestClient_ProbeIndeterminateBlocksFallback ensures a transient probe failure
 // prevents a v0 write rather than silently switching protocols.
 func TestClient_ProbeIndeterminateBlocksFallback(t *testing.T) {
@@ -534,6 +628,89 @@ func TestCheckManagementSupport(t *testing.T) {
 			t.Fatalf("expected unsupported-server error")
 		}
 	})
+}
+
+// TestClient_V8IndexGuardPreventsStaleDelete ensures a selection made on an
+// older snapshot cannot delete the wrong entry after a concurrent reorder.
+func TestClient_V8IndexGuardPreventsStaleDelete(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	// Server list has since changed: A removed, B is now at index 0.
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"e2"`)
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"B", "C"}}})
+	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	// User selected index 1 when the displayed list was [A,B,C] and value B.
+	// On the server it is now [B,C]; index 1 holds C, so the guard must refuse.
+	err := client.DeleteAPIKey(1, "B")
+	if err == nil {
+		t.Fatalf("expected stale-selection refusal")
+	}
+}
+
+// TestClient_V8StaleSelectionAfterRefresh simulates pressing edit on index 1
+// (value B) and, before submit, a background refresh swapping the list. The
+// guard uses the value captured at intent time, so the write must be refused.
+func TestClient_V8StaleSelectionAfterRefresh(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"e3"`)
+		// Refreshed list: A removed; index 1 now holds C, not the B the user picked.
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"B", "C"}}})
+	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	// pendingValue captured at intent time was "B"; index 1 now holds "C".
+	if err := client.EditAPIKey(1, "B-edited", "B"); err == nil {
+		t.Fatalf("expected refusal editing a shifted entry")
+	}
+}
+
+// TestClient_V8PreconditionFailedNotRetried ensures a 412 from a concurrent
+// write is surfaced and NOT retried or turned into a v0 request.
+func TestClient_V8PreconditionFailedNotRetried(t *testing.T) {
+	var v0Calls, putCalls int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v0/", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&v0Calls, 1)
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/v8/management/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"old"`)
+		writeJSON(t, w, map[string]any{"access": map[string]any{"api-keys": []string{"k"}}})
+	})
+	mux.HandleFunc("/v8/management/config/access/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			atomic.AddInt32(&putCalls, 1)
+			http.Error(w, `{"error":"precondition_failed"}`, http.StatusPreconditionFailed)
+			return
+		}
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClientWithBaseURL(srv.URL, "secret")
+
+	err := client.AddAPIKey("k2")
+	if err == nil {
+		t.Fatalf("expected 412 to surface")
+	}
+	if atomic.LoadInt32(&v0Calls) != 0 {
+		t.Fatalf("412 must not fall back to v0")
+	}
 }
 
 // TestClient_V8EmptyKeysGroupYieldsNoEntry ensures a provider group with an

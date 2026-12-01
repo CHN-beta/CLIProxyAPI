@@ -15,7 +15,7 @@ import (
 type keysTabModel struct {
 	client       *Client
 	viewport     viewport.Model
-	keys         []APIKeyEntry
+	keys         []string
 	gemini       []map[string]any
 	interactions []map[string]any
 	claude       []map[string]any
@@ -36,10 +36,13 @@ type keysTabModel struct {
 	adding    bool
 	editIdx   int
 	editInput textinput.Model
+	// pendingValue binds the key the user targeted when they pressed e/d, so a
+	// background refresh cannot make a later write hit a shifted entry.
+	pendingValue string
 }
 
 type keysDataMsg struct {
-	apiKeys      []APIKeyEntry
+	apiKeys      []string
 	gemini       []map[string]any
 	interactions []map[string]any
 	claude       []map[string]any
@@ -151,9 +154,7 @@ func (m keysTabModel) Update(msg tea.Msg) (keysTabModel, tea.Cmd) {
 					}
 				}
 				return m, func() tea.Msg {
-					entry := m.keys[editIdx]
-					entry.Key = value
-					err := m.client.EditAPIKey(editIdx, entry)
+					err := m.client.EditAPIKey(editIdx, value, m.pendingValue)
 					if err != nil {
 						return keyActionMsg{err: err}
 					}
@@ -178,9 +179,10 @@ func (m keysTabModel) Update(msg tea.Msg) (keysTabModel, tea.Cmd) {
 			switch msg.String() {
 			case "y", "Y":
 				idx := m.confirm
+				expected := m.pendingValue
 				m.confirm = -1
 				return m, func() tea.Msg {
-					err := m.client.DeleteAPIKey(idx)
+					err := m.client.DeleteAPIKey(idx, expected)
 					if err != nil {
 						return keyActionMsg{err: err}
 					}
@@ -223,7 +225,8 @@ func (m keysTabModel) Update(msg tea.Msg) (keysTabModel, tea.Cmd) {
 				m.editing = true
 				m.adding = false
 				m.editIdx = m.cursor
-				m.editInput.SetValue(m.keys[m.cursor].Key)
+				m.pendingValue = m.keys[m.cursor]
+				m.editInput.SetValue(m.keys[m.cursor])
 				m.editInput.Prompt = T("edit_key_prompt")
 				m.editInput.Focus()
 				m.viewport.SetContent(m.renderContent())
@@ -234,13 +237,14 @@ func (m keysTabModel) Update(msg tea.Msg) (keysTabModel, tea.Cmd) {
 			// Delete selected key
 			if m.cursor < len(m.keys) {
 				m.confirm = m.cursor
+				m.pendingValue = m.keys[m.cursor]
 				m.viewport.SetContent(m.renderContent())
 			}
 			return m, nil
 		case "c":
 			// Copy selected key to clipboard
 			if m.cursor < len(m.keys) {
-				key := m.keys[m.cursor].Key
+				key := m.keys[m.cursor]
 				if err := clipboard.WriteAll(key); err != nil {
 					m.status = errorStyle.Render(T("copy_failed") + ": " + err.Error())
 				} else {
@@ -310,7 +314,7 @@ func (m keysTabModel) renderContent() string {
 		sb.WriteString("\n")
 	}
 
-	for i, entry := range m.keys {
+	for i, key := range m.keys {
 		cursor := "  "
 		rowStyle := lipgloss.NewStyle()
 		if i == m.cursor {
@@ -318,21 +322,13 @@ func (m keysTabModel) renderContent() string {
 			rowStyle = lipgloss.NewStyle().Bold(true)
 		}
 
-		row := fmt.Sprintf("%s%d. %s", cursor, i+1, maskKey(entry.Key))
-		if entry.Name != "" {
-			row += "  " + entry.Name
-		}
-		if entry.Quota != nil {
-			row += fmt.Sprintf("  $%.4f / $%.2f", entry.Used, *entry.Quota)
-		} else if entry.Used > 0 {
-			row += fmt.Sprintf("  $%.4f", entry.Used)
-		}
+		row := fmt.Sprintf("%s%d. %s", cursor, i+1, maskKey(key))
 		sb.WriteString(rowStyle.Render(row))
 		sb.WriteString("\n")
 
 		// Delete confirmation
 		if m.confirm == i {
-			sb.WriteString(warningStyle.Render(fmt.Sprintf("    "+T("confirm_delete_key"), maskKey(entry.Key))))
+			sb.WriteString(warningStyle.Render(fmt.Sprintf("    "+T("confirm_delete_key"), maskKey(key))))
 			sb.WriteString("\n")
 		}
 

@@ -76,6 +76,53 @@ func TestWeightedSessionAffinityCompensatesStickyRequests(t *testing.T) {
 	}
 }
 
+func TestWeightedSessionAffinityChangingPoolsDoNotStarveEqualWeights(t *testing.T) {
+	for _, newSession := range []bool{false, true} {
+		t.Run(fmt.Sprintf("new-session=%t", newSession), func(t *testing.T) {
+			weighted := &WeightedRoundRobinSelector{}
+			selector := NewSessionAffinitySelector(weighted)
+			t.Cleanup(selector.Stop)
+			auths := []*Auth{
+				{ID: "a", Attributes: map[string]string{"priority": "0"}},
+				{ID: "b", Attributes: map[string]string{"priority": "1"}},
+				{ID: "c", Attributes: map[string]string{"priority": "1"}},
+			}
+			sticky := cliproxyexecutor.Options{Headers: http.Header{"Session_id": {"lower-priority"}}}
+			id := CanonicalSessionID(sticky.Headers, nil, nil)
+			key := "codex::" + id + "::model"
+			selector.cache.Set(key, "a")
+			counts := map[string]int{}
+			const warmup, requests = 100, 1000
+			for i := range requests {
+				picked, errPick := selector.Pick(t.Context(), "codex", "model", sticky, auths)
+				if errPick != nil || picked == nil || picked.ID != "a" {
+					t.Fatalf("sticky request %d: pick=%v err=%v", i, picked, errPick)
+				}
+				opts := cliproxyexecutor.Options{}
+				if newSession {
+					opts.Headers = http.Header{"Session_id": {fmt.Sprintf("fresh-%d", i)}}
+				}
+				picked, errPick = selector.Pick(t.Context(), "codex", "model", opts, auths)
+				if errPick != nil || picked == nil || (picked.ID != "b" && picked.ID != "c") {
+					t.Fatalf("fresh request %d: pick=%v err=%v", i, picked, errPick)
+				}
+				if i >= warmup {
+					counts[picked.ID]++
+				}
+			}
+			if counts["b"] != (requests-warmup)/2 || counts["c"] != (requests-warmup)/2 {
+				t.Fatalf("changing pools starved equal-weight candidates after warmup: %v, want b=450 c=450", counts)
+			}
+			if binding, ok := selector.cache.Get(key); !ok || binding != "a" {
+				t.Fatalf("balancing moved the sticky binding: %q, found=%t", binding, ok)
+			}
+			if state := weightedStateForTest(t, weighted, "codex:model", "b", "c"); len(state.pendingForTest()) != 0 {
+				t.Fatalf("pending credits leaked: %v", state.pendingForTest())
+			}
+		})
+	}
+}
+
 func TestWeightedSessionAffinityColdSelectionsCountOnce(t *testing.T) {
 	weighted := &WeightedRoundRobinSelector{}
 	selector := NewSessionAffinitySelector(weighted)

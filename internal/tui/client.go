@@ -684,66 +684,186 @@ func (c *Client) GetLogs(after int64, limit int) ([]string, int64, error) {
 	return lines, latest, nil
 }
 
-// APIKeyEntry mirrors the Management API client key view.
-type APIKeyEntry struct {
-	Key          string   `json:"key"`
-	Name         string   `json:"name,omitempty"`
-	Quota        *float64 `json:"quota,omitempty"`
-	Used         float64  `json:"used"`
-	CurrentMonth string   `json:"current-month"`
-	KeyHash      string   `json:"key-hash"`
-}
+// ----- Client API keys (access.api-keys) -----
 
 // GetAPIKeys fetches the list of API keys.
-// API returns {"api-keys": [...]} with the per-key quota view. The v8 config
-// tree stores structured access.api-keys entries, so the legacy management
-// route remains the source for the usage columns this tab renders.
-func (c *Client) GetAPIKeys() ([]APIKeyEntry, error) {
-	wrapper, err := c.getJSON("/v0/management/api-keys")
-	if err != nil {
-		return nil, err
+// API returns {"api-keys": [...]} on v0; the v8 equivalent is the bare array at
+// /v8/management/config/access/api-keys.
+func (c *Client) GetAPIKeys() ([]string, error) {
+	value, code, err := c.v8ConfigGet("access/api-keys")
+	if err == nil {
+		return stringSlice(value)
 	}
-	arr, ok := wrapper["api-keys"]
-	if !ok {
+	if err == errV8ConfigNodeMissing {
 		return nil, nil
 	}
-	raw, err := json.Marshal(arr)
-	if err != nil {
-		return nil, err
+	if isRouteUnsupported(code) {
+		wrapper, errGet := c.getJSON("/v0/management/api-keys")
+		if errGet != nil {
+			return nil, errGet
+		}
+		return stringSlice(wrapper["api-keys"])
 	}
-	var result []APIKeyEntry
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
+	return nil, err
+}
+
+// replaceAPIKeys writes the complete access.api-keys list through the v8
+// config endpoint. The ETag captured on the read is sent as If-Match so a
+// write is rejected with 412 if another client saved after the read. A 405/501
+// write status means this specific route is unimplemented and falls back to
+// the supplied v0 operation; 412 and other statuses are surfaced.
+func (c *Client) replaceAPIKeys(keys []string, etag string, v0 func() error) error {
+	body, _ := json.Marshal(keys)
+	headers := http.Header{}
+	if etag != "" {
+		headers.Set("If-Match", etag)
 	}
-	return result, nil
-}
-
-// AddAPIKey adds a new API key by sending old=nil, new=entry which appends.
-func (c *Client) AddAPIKey(key string) error {
-	body := map[string]any{"old": nil, "new": APIKeyEntry{Key: key}}
-	jsonBody, _ := json.Marshal(body)
-	_, err := c.patch("/v0/management/api-keys", strings.NewReader(string(jsonBody)))
-	return err
-}
-
-// EditAPIKey replaces an API key at the given index.
-func (c *Client) EditAPIKey(index int, entry APIKeyEntry) error {
-	body := map[string]any{"index": index, "value": entry}
-	jsonBody, _ := json.Marshal(body)
-	_, err := c.patch("/v0/management/api-keys", strings.NewReader(string(jsonBody)))
-	return err
-}
-
-// DeleteAPIKey deletes an API key by index.
-func (c *Client) DeleteAPIKey(index int) error {
-	_, code, _, err := c.doRequest("DELETE", fmt.Sprintf("/v0/management/api-keys?index=%d", index), nil)
+	data, code, _, err := c.doRequestHeaders("PUT", "/v8/management/config/access/api-keys", strings.NewReader(string(body)), headers)
+	if err == nil && code < 400 {
+		return nil
+	}
+	if code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented {
+		return v0()
+	}
 	if err != nil {
 		return err
 	}
-	if code >= 400 {
-		return fmt.Errorf("delete failed (HTTP %d)", code)
+	return fmt.Errorf("HTTP %d: %s", code, strings.TrimSpace(string(data)))
+}
+
+// mutateAPIKeys reads the current access.api-keys list, applies mutator, and
+// writes it back conditionally so concurrent edits are not silently lost.
+// It falls back to the v0 contract only when v8 is unsupported.
+func (c *Client) mutateAPIKeys(mutator func(keys []string) ([]string, error), v0 func() error) error {
+	keys, etag, code, err := c.apiKeysV8()
+	if err == nil {
+		if etag == "" {
+			return fmt.Errorf("cannot modify api-keys: server returned no config version (ETag); refusing unconditional replace")
+		}
+		next, errMut := mutator(keys)
+		if errMut != nil {
+			return errMut
+		}
+		return c.replaceAPIKeys(next, etag, v0)
 	}
-	return nil
+	if isRouteUnsupported(code) {
+		return v0()
+	}
+	return err
+}
+
+// AddAPIKey adds a new API key. On v8 it appends to access.api-keys; on v0 it
+// falls back to the legacy patch contract.
+func (c *Client) AddAPIKey(key string) error {
+	return c.mutateAPIKeys(func(keys []string) ([]string, error) {
+		return append(keys, key), nil
+	}, func() error {
+		body := map[string]any{"old": nil, "new": key}
+		jsonBody, _ := json.Marshal(body)
+		_, err := c.patch("/v0/management/api-keys", strings.NewReader(string(jsonBody)))
+		return err
+	})
+}
+
+// EditAPIKey replaces an API key at the given index. expected is the key value
+// the caller displayed when the user chose this index; if the server list no
+// longer has that value at this position the write is refused instead of
+// silently editing a shifted entry.
+func (c *Client) EditAPIKey(index int, newValue string, expected ...string) error {
+	return c.mutateAPIKeys(func(keys []string) ([]string, error) {
+		if index < 0 || index >= len(keys) {
+			return nil, fmt.Errorf("index %d out of range", index)
+		}
+		if len(expected) > 0 && keys[index] != expected[0] {
+			return nil, fmt.Errorf("api-keys changed since selection (entry at index %d no longer matches); please refresh", index)
+		}
+		keys[index] = newValue
+		return keys, nil
+	}, func() error {
+		body := map[string]any{"index": index, "value": newValue}
+		jsonBody, _ := json.Marshal(body)
+		_, err := c.patch("/v0/management/api-keys", strings.NewReader(string(jsonBody)))
+		return err
+	})
+}
+
+// DeleteAPIKey deletes an API key by index. expected optionally binds the key
+// value shown to the user, so a concurrent reorder/delete is refused rather
+// than removing the wrong entry.
+func (c *Client) DeleteAPIKey(index int, expected ...string) error {
+	return c.mutateAPIKeys(func(keys []string) ([]string, error) {
+		if index < 0 || index >= len(keys) {
+			return nil, fmt.Errorf("index %d out of range", index)
+		}
+		if len(expected) > 0 && keys[index] != expected[0] {
+			return nil, fmt.Errorf("api-keys changed since selection (entry at index %d no longer matches); please refresh", index)
+		}
+		return append(keys[:index], keys[index+1:]...), nil
+	}, func() error {
+		_, code, _, err := c.doRequest("DELETE", fmt.Sprintf("/v0/management/api-keys?index=%d", index), nil)
+		if err != nil {
+			return err
+		}
+		if code >= 400 {
+			return fmt.Errorf("delete failed (HTTP %d)", code)
+		}
+		return nil
+	})
+}
+
+// apiKeysV8 reads the access.api-keys list together with the ETag of the exact
+// config snapshot it came from, so a subsequent replace is conditional on that
+// same version. Reading the root document (rather than the child node) keeps
+// the list value and its version consistent even when the node is absent.
+func (c *Client) apiKeysV8() ([]string, string, int, error) {
+	data, code, hdr, err := c.doRequest("GET", "/v8/management/config", nil)
+	etag := ""
+	if hdr != nil {
+		etag = hdr.Get("ETag")
+	}
+	if err != nil {
+		return nil, "", code, err
+	}
+	if code >= 400 {
+		return nil, "", code, fmt.Errorf("HTTP %d: %s", code, strings.TrimSpace(string(data)))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, "", code, err
+	}
+	var node any
+	if access, ok := doc["access"].(map[string]any); ok {
+		node = access["api-keys"]
+	}
+	keys, err := stringSlice(node)
+	return keys, etag, code, err
+}
+
+func stringSlice(v any) ([]string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err == nil {
+		return out, nil
+	}
+	var entries []struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, err
+	}
+	out = make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Key != "" {
+			out = append(out, e.Key)
+		}
+	}
+	return out, nil
 }
 
 // ----- Provider upstream key lists (read-only display) -----

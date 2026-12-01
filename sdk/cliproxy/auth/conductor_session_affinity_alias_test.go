@@ -133,7 +133,11 @@ func TestManagerSessionAffinityAliasCooldownPreservesSelection(t *testing.T) {
 					cool(highID, targetModel)
 					assertPick("actual target cooldown triggers failover", "stable", lowID)
 					expireSessionAffinityPriorityModelCooldown(t, manager, highID, targetModel)
-					assertPick("higher-priority recovery preempts binding", "stable", highID)
+					wantAfterRecovery := lowID
+					if mode == "no-session" {
+						wantAfterRecovery = highID
+					}
+					assertPick("higher-priority recovery preserves binding", "stable", wantAfterRecovery)
 					assertPick("fresh session uses highest priority", "fresh", highID)
 					cool(highID, targetModel)
 					cool(lowID, targetModel)
