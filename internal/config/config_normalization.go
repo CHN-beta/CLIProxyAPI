@@ -706,6 +706,28 @@ func (cfg *Config) NormalizeAPIKeyModels() {
 	}
 }
 
+// ValidateAPIKeyBilling validates billing-mode and limit fields for every
+// configured client API key entry.
+func (cfg *Config) ValidateAPIKeyBilling() error {
+	if cfg == nil || len(cfg.APIKeys) == 0 {
+		return nil
+	}
+	for i := range cfg.APIKeys {
+		policy, err := cfg.APIKeys[i].ResolveBillingPolicy()
+		if err != nil {
+			label := strings.TrimSpace(cfg.APIKeys[i].Name)
+			if label == "" {
+				return fmt.Errorf("access.api-keys[%d]: %w", i, err)
+			}
+			return fmt.Errorf("access.api-keys[%d] (%s): %w", i, label, err)
+		}
+		if cfg.APIKeys[i].BillingMode != "" {
+			cfg.APIKeys[i].BillingMode = policy.Mode
+		}
+	}
+	return nil
+}
+
 func normalizeModelPrefix(prefix string) string {
 	trimmed := strings.TrimSpace(prefix)
 	trimmed = strings.Trim(trimmed, "/")

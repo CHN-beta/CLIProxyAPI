@@ -648,12 +648,17 @@ func trimAPIKeyEntries(in []config.APIKeyEntry) []config.APIKeyEntry {
 		entry := config.APIKeyEntry{
 			Key:            strings.TrimSpace(in[i].Key),
 			Name:           strings.TrimSpace(in[i].Name),
+			BillingMode:    in[i].BillingMode,
 			Models:         config.NormalizeExcludedModels(in[i].Models),
 			ExcludedModels: config.NormalizeExcludedModels(in[i].ExcludedModels),
 		}
-		if in[i].Quota != nil {
-			quota := *in[i].Quota
-			entry.Quota = &quota
+		if in[i].MonthlyCreditLimit != nil {
+			limit := *in[i].MonthlyCreditLimit
+			entry.MonthlyCreditLimit = &limit
+		}
+		if in[i].OverdraftLimit != nil {
+			limit := *in[i].OverdraftLimit
+			entry.OverdraftLimit = &limit
 		}
 		out[i] = entry
 	}

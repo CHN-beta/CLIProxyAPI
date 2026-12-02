@@ -2,7 +2,6 @@ package api
 
 import (
 	"crypto/subtle"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -10,28 +9,15 @@ import (
 	"github.com/gin-gonic/gin"
 	configaccess "github.com/router-for-me/CLIProxyAPI/v8/internal/access/config_access"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/billing"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 )
-
-// clientQuotaResponse is the self-service quota and usage payload for one
-// client API key. The raw key is never echoed back. ResetsAt is the start of
-// next month in local time, encoded as UTC RFC3339.
-type clientQuotaResponse struct {
-	Name         string   `json:"name,omitempty"`
-	KeyHash      string   `json:"key_hash"`
-	CurrentMonth string   `json:"current_month"`
-	ResetsAt     string   `json:"resets_at"`
-	Quota        *float64 `json:"quota"`
-	Used         float64  `json:"used"`
-	Remaining    *float64 `json:"remaining"`
-	Exceeded     bool     `json:"exceeded"`
-}
 
 // quotaKeyEntry is a config API key snapshot taken under the config lock so the
 // response cannot race with a concurrent config reload or management edit.
 type quotaKeyEntry struct {
-	key   string
-	name  string
-	quota *float64
+	key    string
+	name   string
+	policy sdkaccess.BillingPolicy
 }
 
 // handleClientQuota serves the client API key's own monthly quota and usage.
@@ -51,24 +37,12 @@ func (s *Server) handleClientQuota(c *gin.Context) {
 
 	now := time.Now()
 	keyHash := billing.HashAPIKey(entry.key)
-	used := billing.SpentUSD(keyHash, now)
-
-	response := clientQuotaResponse{
-		Name:         entry.name,
-		KeyHash:      keyHash,
-		CurrentMonth: billing.MonthKey(now),
-		ResetsAt:     nextMonthReset(now),
-		Used:         used,
-	}
-	if entry.quota != nil {
-		quota := *entry.quota
-		remaining := math.Max(0, quota-used)
-		response.Quota = &quota
-		response.Remaining = &remaining
-		response.Exceeded = used >= quota
+	snap := billing.Snapshot(keyHash, entry.policy, now)
+	if snap.Name == "" {
+		snap.Name = entry.name
 	}
 
-	c.JSON(http.StatusOK, response)
+	c.JSON(http.StatusOK, snap)
 }
 
 // lookupQuotaAPIKey resolves the first credential candidate that matches a
@@ -96,13 +70,14 @@ func (s *Server) lookupQuotaAPIKey(candidates []configaccess.APIKeyCandidate) (q
 			if subtle.ConstantTimeCompare([]byte(configured), []byte(value)) != 1 {
 				continue
 			}
-			entry := quotaKeyEntry{
-				key:  configured,
-				name: strings.TrimSpace(s.cfg.APIKeys[i].Name),
+			policy, err := s.cfg.APIKeys[i].ResolveBillingPolicy()
+			if err != nil {
+				policy = sdkaccess.BillingPolicy{Mode: sdkaccess.BillingModeUnlimited}
 			}
-			if limit := s.cfg.APIKeys[i].Quota; limit != nil {
-				quota := *limit
-				entry.quota = &quota
+			entry := quotaKeyEntry{
+				key:    configured,
+				name:   strings.TrimSpace(s.cfg.APIKeys[i].Name),
+				policy: policy,
 			}
 			return entry, true
 		}
@@ -115,10 +90,7 @@ func (s *Server) lookupQuotaAPIKey(candidates []configaccess.APIKeyCandidate) (q
 // timezone, encoded as UTC RFC3339 so clients can render the reset instant
 // without guessing the server's zone.
 func nextMonthReset(now time.Time) string {
-	localNow := now.Local()
-	return time.Date(localNow.Year(), localNow.Month()+1, 1, 0, 0, 0, 0, localNow.Location()).
-		UTC().
-		Format(time.RFC3339)
+	return billing.NextMonthReset(now)
 }
 
 // abortQuotaAuth writes the standard OpenAI-compatible authentication error.

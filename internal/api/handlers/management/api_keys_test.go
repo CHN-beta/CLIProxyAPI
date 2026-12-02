@@ -72,7 +72,7 @@ access:
   api-keys:
     - key: key-a
       name: Alpha
-      quota: 5
+      monthly-credit-limit: 5
     - key: key-b
 `)
 	month := billing.MonthKey(time.Now())
@@ -83,25 +83,25 @@ access:
 	if len(views) != 2 {
 		t.Fatalf("views = %+v", views)
 	}
-	if views[0].Key != "key-a" || views[0].Name != "Alpha" || views[0].Quota == nil || *views[0].Quota != 5 {
+	if views[0].Key != "key-a" || views[0].Name != "Alpha" || views[0].MonthlyCreditLimit == nil || *views[0].MonthlyCreditLimit != 5 {
 		t.Fatalf("first view = %+v", views[0])
 	}
 	if views[0].Used != 1.25 || views[0].CurrentMonth != month || views[0].KeyHash != billing.HashAPIKey("key-a") {
 		t.Fatalf("billing fields = %+v", views[0])
 	}
-	if views[1].Quota != nil || views[1].Used != 0 {
+	if views[1].MonthlyCreditLimit != nil || views[1].Used != 0 {
 		t.Fatalf("second view = %+v", views[1])
 	}
 
 	// Read-only fields in the request must be stripped before persisting.
 	serveAPIKeysRequest(t, router, http.MethodPut, "/v0/management/api-keys",
-		`[{"key":"key-a","name":"Updated","quota":10,"used":99,"current-month":"1999-01","key-hash":"bogus"},{"key":"key-c"}]`,
+		`[{"key":"key-a","name":"Updated","monthly-credit-limit":10,"used":99,"current-month":"1999-01","key-hash":"bogus"},{"key":"key-c"}]`,
 		http.StatusOK)
 	if len(h.cfg.APIKeys) != 2 || h.cfg.APIKeys[0].Key != "key-a" || h.cfg.APIKeys[0].Name != "Updated" {
 		t.Fatalf("cfg entries = %+v", h.cfg.APIKeys)
 	}
-	if h.cfg.APIKeys[0].Quota == nil || *h.cfg.APIKeys[0].Quota != 10 {
-		t.Fatalf("quota not persisted: %+v", h.cfg.APIKeys[0])
+	if h.cfg.APIKeys[0].MonthlyCreditLimit == nil || *h.cfg.APIKeys[0].MonthlyCreditLimit != 10 {
+		t.Fatalf("monthly-credit-limit not persisted: %+v", h.cfg.APIKeys[0])
 	}
 	loaded, err := config.LoadConfig(path)
 	if err != nil {
@@ -120,12 +120,12 @@ access:
 	serveAPIKeysRequest(t, router, http.MethodPatch, "/v0/management/api-keys",
 		`{"index":1,"value":{"key":"key-c2","name":"C"}}`, http.StatusOK)
 	serveAPIKeysRequest(t, router, http.MethodPatch, "/v0/management/api-keys",
-		`{"old":{"key":"key-a"},"new":{"key":"key-a2","quota":3}}`, http.StatusOK)
+		`{"old":{"key":"key-a"},"new":{"key":"key-a2","monthly-credit-limit":3}}`, http.StatusOK)
 	if len(h.cfg.APIKeys) != 2 || h.cfg.APIKeys[0].Key != "key-a2" || h.cfg.APIKeys[1].Key != "key-c2" {
 		t.Fatalf("patch result = %+v", h.cfg.APIKeys)
 	}
-	if h.cfg.APIKeys[0].Quota == nil || *h.cfg.APIKeys[0].Quota != 3 {
-		t.Fatalf("patched quota = %+v", h.cfg.APIKeys[0])
+	if h.cfg.APIKeys[0].MonthlyCreditLimit == nil || *h.cfg.APIKeys[0].MonthlyCreditLimit != 3 {
+		t.Fatalf("patched monthly-credit-limit = %+v", h.cfg.APIKeys[0])
 	}
 
 	serveAPIKeysRequest(t, router, http.MethodDelete, "/v0/management/api-keys?value=key-c2", "", http.StatusOK)
@@ -145,7 +145,7 @@ access:
   api-keys:
     - key: v8-a
       name: A
-      quota: 2
+      monthly-credit-limit: 2
 `)
 	month := billing.MonthKey(time.Now())
 	billing.AddSpendForTesting(billing.HashAPIKey("v8-a"), month, 0.5)
@@ -161,7 +161,7 @@ access:
 	}
 
 	serveAPIKeysRequest(t, router, http.MethodPut, "/v8/management/config/access/api-keys",
-		`[{"key":"v8-b","name":"B","quota":4,"used":99,"current-month":"1999-01","key-hash":"bogus"}]`,
+		`[{"key":"v8-b","name":"B","monthly-credit-limit":4,"used":99,"current-month":"1999-01","key-hash":"bogus"}]`,
 		http.StatusOK)
 	loaded, err := config.LoadConfig(path)
 	if err != nil {
@@ -170,8 +170,8 @@ access:
 	if len(loaded.APIKeys) != 1 || loaded.APIKeys[0].Key != "v8-b" || loaded.APIKeys[0].Name != "B" {
 		t.Fatalf("v8 persisted entry = %+v", loaded.APIKeys)
 	}
-	if loaded.APIKeys[0].Quota == nil || *loaded.APIKeys[0].Quota != 4 {
-		t.Fatalf("v8 persisted quota = %+v", loaded.APIKeys[0])
+	if loaded.APIKeys[0].MonthlyCreditLimit == nil || *loaded.APIKeys[0].MonthlyCreditLimit != 4 {
+		t.Fatalf("v8 persisted monthly-credit-limit = %+v", loaded.APIKeys[0])
 	}
 	saved, _ := os.ReadFile(path)
 	for _, readOnly := range []string{"used:", "current-month:", "key-hash:"} {

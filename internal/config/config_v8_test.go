@@ -1006,7 +1006,7 @@ func TestV8UsagePostgresDSNMappingAndRoundTrip(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	raw := "config-version: 8\naccess:\n  api-keys:\n    - key: client\n      quota: 12.5\n"
+	raw := "config-version: 8\naccess:\n  api-keys:\n    - key: client\n      billing-mode: postpaid\n      monthly-credit-limit: 12.5\n"
 	if err = os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1032,7 +1032,7 @@ func TestV8UsagePostgresDSNMappingAndRoundTrip(t *testing.T) {
 	if reloaded.UsagePostgresDSN != loaded.UsagePostgresDSN {
 		t.Fatalf("UsagePostgresDSN round trip = %q", reloaded.UsagePostgresDSN)
 	}
-	if len(reloaded.APIKeys) != 1 || reloaded.APIKeys[0].Key != "client" || reloaded.APIKeys[0].Quota == nil || *reloaded.APIKeys[0].Quota != 12.5 {
+	if len(reloaded.APIKeys) != 1 || reloaded.APIKeys[0].Key != "client" || reloaded.APIKeys[0].MonthlyCreditLimit == nil || *reloaded.APIKeys[0].MonthlyCreditLimit != 12.5 {
 		t.Fatalf("client key round trip = %+v", reloaded.APIKeys)
 	}
 }

@@ -38,7 +38,7 @@ type provider struct {
 type apiKeyEntry struct {
 	key     string
 	name    string
-	quota   *float64
+	policy  sdkaccess.BillingPolicy
 	keyHash string
 }
 
@@ -84,11 +84,8 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 		if !ok {
 			continue
 		}
-		if entry.quota != nil {
-			spent := billing.SpentUSD(entry.keyHash, time.Now())
-			if *entry.quota <= 0 || spent >= *entry.quota {
-				return nil, sdkaccess.NewInsufficientQuotaError(billing.FormatMonthlyQuotaMessage(spent, *entry.quota))
-			}
+		if allowed, reason := billing.CheckQuota(entry.keyHash, entry.policy, time.Now()); !allowed {
+			return nil, sdkaccess.NewInsufficientQuotaError(reason)
 		}
 		return &sdkaccess.Result{
 			Provider:  p.Identifier(),
@@ -170,15 +167,14 @@ func normalizeEntries(entries []sdkaccess.APIKeyEntry) []apiKeyEntry {
 			continue
 		}
 		seen[trimmedKey] = struct{}{}
-		var quota *float64
-		if entry.Quota != nil {
-			value := *entry.Quota
-			quota = &value
+		policy, err := entry.ResolveBillingPolicy()
+		if err != nil {
+			policy = sdkaccess.BillingPolicy{Mode: sdkaccess.BillingModeUnlimited}
 		}
 		normalized = append(normalized, apiKeyEntry{
 			key:     trimmedKey,
 			name:    strings.TrimSpace(entry.Name),
-			quota:   quota,
+			policy:  policy,
 			keyHash: billing.HashAPIKey(trimmedKey),
 		})
 	}

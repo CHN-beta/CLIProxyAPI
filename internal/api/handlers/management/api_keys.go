@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/billing"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 )
 
 // queryIndex parses an optional ?index= query parameter.
@@ -28,14 +29,20 @@ func queryIndex(c *gin.Context) (*int, bool) {
 // APIKeyEntryView is the Management API representation of a client API key with
 // its current billing state. The billing fields are read-only.
 type APIKeyEntryView struct {
-	Key            string   `json:"key"`
-	Name           string   `json:"name,omitempty"`
-	Quota          *float64 `json:"quota,omitempty"`
-	Models         []string `json:"models,omitempty"`
-	ExcludedModels []string `json:"excluded-models,omitempty"`
-	Used           float64  `json:"used"`
-	CurrentMonth   string   `json:"current-month"`
-	KeyHash        string   `json:"key-hash"`
+	Key                string                `json:"key"`
+	Name               string                `json:"name,omitempty"`
+	BillingMode        sdkaccess.BillingMode `json:"billing-mode,omitempty"`
+	MonthlyCreditLimit *float64              `json:"monthly-credit-limit,omitempty"`
+	OverdraftLimit     *float64              `json:"overdraft-limit,omitempty"`
+	Models             []string              `json:"models,omitempty"`
+	ExcludedModels     []string              `json:"excluded-models,omitempty"`
+	Used               float64               `json:"used"`
+	WalletBalance      float64               `json:"wallet-balance"`
+	PrepaidBalance     float64               `json:"prepaid-balance"`
+	MonthlyCreditUsed  float64               `json:"monthly-credit-used"`
+	Available          *float64              `json:"available,omitempty"`
+	CurrentMonth       string                `json:"current-month"`
+	KeyHash            string                `json:"key-hash"`
 }
 
 // apiKeyViews enriches configured entries with current-month billing state.
@@ -49,15 +56,30 @@ func (h *Handler) apiKeyViews(entries []config.APIKeyEntry) []APIKeyEntryView {
 			continue
 		}
 		keyHash := billing.HashAPIKey(key)
+		policy, err := entry.ResolveBillingPolicy()
+		if err != nil {
+			policy = sdkaccess.BillingPolicy{Mode: sdkaccess.BillingModeUnlimited}
+		}
+		snap := billing.Snapshot(keyHash, policy, now)
+		creditUsed := 0.0
+		if snap.Monthly.CreditUsed != nil {
+			creditUsed = *snap.Monthly.CreditUsed
+		}
 		views = append(views, APIKeyEntryView{
-			Key:            key,
-			Name:           strings.TrimSpace(entry.Name),
-			Quota:          entry.Quota,
-			Models:         append([]string(nil), entry.Models...),
-			ExcludedModels: append([]string(nil), entry.ExcludedModels...),
-			Used:           billing.SpentUSD(keyHash, now),
-			CurrentMonth:   month,
-			KeyHash:        keyHash,
+			Key:                key,
+			Name:               strings.TrimSpace(entry.Name),
+			BillingMode:        policy.Mode,
+			MonthlyCreditLimit: entry.MonthlyCreditLimit,
+			OverdraftLimit:     entry.OverdraftLimit,
+			Models:             append([]string(nil), entry.Models...),
+			ExcludedModels:     append([]string(nil), entry.ExcludedModels...),
+			Used:               snap.Monthly.TotalUsed,
+			WalletBalance:      snap.WalletBalance,
+			PrepaidBalance:     snap.PrepaidBalance,
+			MonthlyCreditUsed:  creditUsed,
+			Available:          snap.Available,
+			CurrentMonth:       month,
+			KeyHash:            keyHash,
 		})
 	}
 	return views
@@ -116,6 +138,11 @@ func applyAPIKeyEntryPatch(entries []config.APIKeyEntry, body apiKeyPatchBody) (
 		if incoming.ExcludedModels == nil {
 			incoming.ExcludedModels = entries[index].ExcludedModels
 		}
+		if incoming.BillingMode == "" && incoming.MonthlyCreditLimit == nil && incoming.OverdraftLimit == nil {
+			incoming.BillingMode = entries[index].BillingMode
+			incoming.MonthlyCreditLimit = entries[index].MonthlyCreditLimit
+			incoming.OverdraftLimit = entries[index].OverdraftLimit
+		}
 		value, err := normalizeAPIKeyEntry(incoming)
 		if err != nil {
 			return nil, err
@@ -130,6 +157,11 @@ func applyAPIKeyEntryPatch(entries []config.APIKeyEntry, body apiKeyPatchBody) (
 			if strings.TrimSpace(entries[i].Key) == oldKey {
 				if incoming.Models == nil {
 					incoming.Models = entries[i].Models
+				}
+				if incoming.BillingMode == "" && incoming.MonthlyCreditLimit == nil && incoming.OverdraftLimit == nil {
+					incoming.BillingMode = entries[i].BillingMode
+					incoming.MonthlyCreditLimit = entries[i].MonthlyCreditLimit
+					incoming.OverdraftLimit = entries[i].OverdraftLimit
 				}
 				if incoming.ExcludedModels == nil {
 					incoming.ExcludedModels = entries[i].ExcludedModels
@@ -156,29 +188,43 @@ func normalizeAPIKeyEntry(entry config.APIKeyEntry) (config.APIKeyEntry, error) 
 	if key == "" {
 		return config.APIKeyEntry{}, fmt.Errorf("key is required")
 	}
+	policy, err := entry.ResolveBillingPolicy()
+	if err != nil {
+		return config.APIKeyEntry{}, err
+	}
 	normalized := config.APIKeyEntry{
 		Key:            key,
 		Name:           strings.TrimSpace(entry.Name),
 		Models:         config.NormalizeExcludedModels(entry.Models),
 		ExcludedModels: config.NormalizeExcludedModels(entry.ExcludedModels),
 	}
-	if entry.Quota != nil {
-		quota := *entry.Quota
-		normalized.Quota = &quota
+	if entry.BillingMode != "" {
+		normalized.BillingMode = policy.Mode
+	}
+	if entry.MonthlyCreditLimit != nil {
+		limit := *entry.MonthlyCreditLimit
+		normalized.MonthlyCreditLimit = &limit
+	}
+	if entry.OverdraftLimit != nil {
+		limit := *entry.OverdraftLimit
+		normalized.OverdraftLimit = &limit
 	}
 	return normalized, nil
 }
 
-func normalizeAPIKeyEntries(entries []config.APIKeyEntry) []config.APIKeyEntry {
+func normalizeAPIKeyEntries(entries []config.APIKeyEntry) ([]config.APIKeyEntry, error) {
 	if len(entries) == 0 {
-		return nil
+		return nil, nil
 	}
 	normalized := make([]config.APIKeyEntry, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
+	for i, entry := range entries {
+		if strings.TrimSpace(entry.Key) == "" {
+			continue
+		}
 		value, err := normalizeAPIKeyEntry(entry)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("api-keys[%d]: %w", i, err)
 		}
 		if _, exists := seen[value.Key]; exists {
 			continue
@@ -187,9 +233,9 @@ func normalizeAPIKeyEntries(entries []config.APIKeyEntry) []config.APIKeyEntry {
 		normalized = append(normalized, value)
 	}
 	if len(normalized) == 0 {
-		return nil
+		return nil, nil
 	}
-	return normalized
+	return normalized, nil
 }
 
 // deleteAPIKeyEntries removes entries by index or by raw key value.
@@ -231,9 +277,14 @@ func (h *Handler) PutAPIKeys(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid body"})
 		return
 	}
+	normalized, err := normalizeAPIKeyEntries(entries)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.cfg.APIKeys = normalizeAPIKeyEntries(entries)
+	h.cfg.APIKeys = normalized
 	h.persistLocked(c)
 }
 

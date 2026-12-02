@@ -11,6 +11,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/billing"
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
@@ -20,7 +21,7 @@ func TestAuthMiddlewareQuotaExceededReturns429(t *testing.T) {
 
 	quota := 2.5
 	cfg := &proxyconfig.Config{SDKConfig: sdkconfig.SDKConfig{
-		APIKeys: []sdkconfig.APIKeyEntry{{Key: "quota-key", Name: "quota", Quota: &quota}},
+		APIKeys: []sdkconfig.APIKeyEntry{{Key: "quota-key", Name: "quota", BillingMode: sdkaccess.BillingModePostpaid, MonthlyCreditLimit: &quota}},
 	}}
 	server := newTestServerWithConfig(t, cfg)
 	billing.AddSpendForTesting(billing.HashAPIKey("quota-key"), billing.MonthKey(time.Now()), quota)
@@ -46,7 +47,7 @@ func TestAuthMiddlewareQuotaExceededReturns429(t *testing.T) {
 	if body.Error.Type != "rate_limit_error" || body.Error.Code != "insufficient_quota" {
 		t.Fatalf("error envelope = %+v", body.Error)
 	}
-	if body.Error.Message != "API key monthly quota exceeded ($2.5000 / $2.50)" {
+	if !strings.Contains(body.Error.Message, "API key monthly credit limit exceeded") {
 		t.Fatalf("message = %q", body.Error.Message)
 	}
 }
@@ -57,7 +58,7 @@ func TestAuthMiddlewareUnderQuotaPasses(t *testing.T) {
 
 	quota := 2.5
 	cfg := &proxyconfig.Config{SDKConfig: sdkconfig.SDKConfig{
-		APIKeys: []sdkconfig.APIKeyEntry{{Key: "quota-key", Quota: &quota}},
+		APIKeys: []sdkconfig.APIKeyEntry{{Key: "quota-key", BillingMode: sdkaccess.BillingModePostpaid, MonthlyCreditLimit: &quota}},
 	}}
 	server := newTestServerWithConfig(t, cfg)
 	billing.AddSpendForTesting(billing.HashAPIKey("quota-key"), billing.MonthKey(time.Now()), 1.0)
@@ -72,16 +73,7 @@ func TestAuthMiddlewareUnderQuotaPasses(t *testing.T) {
 	}
 }
 
-type quotaResponseBody struct {
-	Name         string   `json:"name"`
-	KeyHash      string   `json:"key_hash"`
-	CurrentMonth string   `json:"current_month"`
-	ResetsAt     string   `json:"resets_at"`
-	Quota        *float64 `json:"quota"`
-	Used         float64  `json:"used"`
-	Remaining    *float64 `json:"remaining"`
-	Exceeded     bool     `json:"exceeded"`
-}
+type quotaResponseBody = billing.AccountSnapshot
 
 func newQuotaTestServer(t *testing.T, entries ...sdkconfig.APIKeyEntry) *Server {
 	t.Helper()
@@ -213,7 +205,7 @@ func TestQuotaEndpointRejectsMissingOrInvalidAPIKey(t *testing.T) {
 
 func TestQuotaEndpointReportsPartialUsage(t *testing.T) {
 	quota := 20.0
-	server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "quota-key", Name: "team-key", Quota: &quota})
+	server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "quota-key", Name: "team-key", BillingMode: sdkaccess.BillingModePostpaid, MonthlyCreditLimit: &quota})
 	billing.AddSpendForTesting(billing.HashAPIKey("quota-key"), billing.MonthKey(time.Now()), 3.45)
 
 	sources := []struct {
@@ -278,20 +270,21 @@ func TestQuotaEndpointReportsPartialUsage(t *testing.T) {
 				t.Fatalf("current_month = %q", body.CurrentMonth)
 			}
 			requireNextMonthReset(t, body.ResetsAt)
-			if body.Quota == nil {
-				t.Fatal("quota = null, want 20")
+			if body.BillingMode != sdkaccess.BillingModePostpaid {
+				t.Fatalf("billing_mode = %q, want postpaid", body.BillingMode)
 			}
-			requireQuotaFloat(t, "quota", *body.Quota, 20)
-			requireQuotaFloat(t, "used", body.Used, 3.45)
-			if body.Remaining == nil {
-				t.Fatal("remaining = null, want 16.55")
+			if body.Monthly.CreditLimit == nil || body.Monthly.CreditRemaining == nil || body.Available == nil {
+				t.Fatalf("missing postpaid fields: %+v", body)
 			}
-			requireQuotaFloat(t, "remaining", *body.Remaining, 16.55)
+			requireQuotaFloat(t, "monthly.credit_limit", *body.Monthly.CreditLimit, 20)
+			requireQuotaFloat(t, "monthly.total_used", body.Monthly.TotalUsed, 3.45)
+			requireQuotaFloat(t, "monthly.credit_remaining", *body.Monthly.CreditRemaining, 16.55)
+			requireQuotaFloat(t, "available", *body.Available, 16.55)
 			if body.Exceeded {
 				t.Fatal("exceeded = true, want false")
 			}
-			if _, ok := fields["quota"]; !ok {
-				t.Fatal("quota field missing from response")
+			if _, ok := fields["monthly"]; !ok {
+				t.Fatal("monthly field missing from response")
 			}
 			if strings.Contains(recorder.Body.String(), "quota-key") {
 				t.Fatalf("response leaked the raw API key: %s", recorder.Body.String())
@@ -303,7 +296,7 @@ func TestQuotaEndpointReportsPartialUsage(t *testing.T) {
 func TestQuotaEndpointServesExhaustedQuota(t *testing.T) {
 	t.Run("spend at quota", func(t *testing.T) {
 		quota := 2.5
-		server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "quota-key", Name: "spent", Quota: &quota})
+		server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "quota-key", Name: "spent", BillingMode: sdkaccess.BillingModePostpaid, MonthlyCreditLimit: &quota})
 		billing.AddSpendForTesting(billing.HashAPIKey("quota-key"), billing.MonthKey(time.Now()), quota)
 
 		modelsRecorder := performQuotaRequest(t, server, http.MethodGet, "/v1/models", func(req *http.Request) {
@@ -320,20 +313,20 @@ func TestQuotaEndpointServesExhaustedQuota(t *testing.T) {
 			t.Fatalf("/v1/quota status = %d, want 200 body=%s", recorder.Code, recorder.Body.String())
 		}
 		body, _ := decodeQuotaBody(t, recorder)
-		if body.Quota == nil || body.Remaining == nil {
-			t.Fatalf("quota/remaining must be non-null: quota=%v remaining=%v", body.Quota, body.Remaining)
+		if body.Monthly.CreditLimit == nil || body.Available == nil {
+			t.Fatalf("credit_limit/available must be non-null: %+v", body)
 		}
-		requireQuotaFloat(t, "quota", *body.Quota, 2.5)
-		requireQuotaFloat(t, "used", body.Used, 2.5)
-		requireQuotaFloat(t, "remaining", *body.Remaining, 0)
+		requireQuotaFloat(t, "monthly.credit_limit", *body.Monthly.CreditLimit, 2.5)
+		requireQuotaFloat(t, "monthly.total_used", body.Monthly.TotalUsed, 2.5)
+		requireQuotaFloat(t, "available", *body.Available, 0)
 		if !body.Exceeded {
 			t.Fatal("exceeded = false, want true")
 		}
 	})
 
-	t.Run("zero quota", func(t *testing.T) {
-		quota := 0.0
-		server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "zero-key", Quota: &quota})
+	t.Run("prepaid zero balance", func(t *testing.T) {
+		overdraft := 0.0
+		server := newQuotaTestServer(t, sdkconfig.APIKeyEntry{Key: "zero-key", BillingMode: sdkaccess.BillingModePrepaid, OverdraftLimit: &overdraft})
 
 		modelsRecorder := performQuotaRequest(t, server, http.MethodGet, "/v1/models", func(req *http.Request) {
 			req.Header.Set("Authorization", "Bearer zero-key")
@@ -352,11 +345,14 @@ func TestQuotaEndpointServesExhaustedQuota(t *testing.T) {
 		if _, ok := fields["name"]; ok {
 			t.Fatalf("name should be omitted when empty: %s", recorder.Body.String())
 		}
-		if body.Quota == nil || body.Remaining == nil {
-			t.Fatalf("quota/remaining must be non-null: quota=%v remaining=%v", body.Quota, body.Remaining)
+		if _, ok := fields["resets_at"]; ok {
+			t.Fatalf("prepaid should omit resets_at: %s", recorder.Body.String())
 		}
-		requireQuotaFloat(t, "quota", *body.Quota, 0)
-		requireQuotaFloat(t, "remaining", *body.Remaining, 0)
+		if body.Available == nil || body.Overdraft == nil {
+			t.Fatalf("prepaid available/overdraft must be non-null: %+v", body)
+		}
+		requireQuotaFloat(t, "available", *body.Available, 0)
+		requireQuotaFloat(t, "overdraft.limit", body.Overdraft.Limit, 0)
 		if !body.Exceeded {
 			t.Fatal("exceeded = false, want true")
 		}
@@ -374,20 +370,17 @@ func TestQuotaEndpointReportsUnlimitedKey(t *testing.T) {
 		t.Fatalf("status = %d, want 200 body=%s", recorder.Code, recorder.Body.String())
 	}
 	body, fields := decodeQuotaBody(t, recorder)
-	if body.Quota != nil {
-		t.Fatalf("quota = %v, want null", *body.Quota)
+	if body.BillingMode != sdkaccess.BillingModeUnlimited {
+		t.Fatalf("billing_mode = %q, want unlimited", body.BillingMode)
 	}
-	if body.Remaining != nil {
-		t.Fatalf("remaining = %v, want null", *body.Remaining)
+	if body.Available != nil {
+		t.Fatalf("available = %v, want null", *body.Available)
 	}
-	requireQuotaFloat(t, "used", body.Used, 987.65)
+	requireQuotaFloat(t, "monthly.total_used", body.Monthly.TotalUsed, 987.65)
 	if body.Exceeded {
 		t.Fatal("exceeded = true, want false")
 	}
-	if raw, ok := fields["quota"]; !ok || string(raw) != "null" {
-		t.Fatalf("quota field = %s, want null", raw)
-	}
-	if raw, ok := fields["remaining"]; !ok || string(raw) != "null" {
-		t.Fatalf("remaining field = %s, want null", raw)
+	if raw, ok := fields["available"]; !ok || string(raw) != "null" {
+		t.Fatalf("available field = %s, want null", raw)
 	}
 }

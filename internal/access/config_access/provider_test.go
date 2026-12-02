@@ -11,9 +11,13 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 )
 
-func newQuotaTestProvider(t *testing.T, quota *float64) *provider {
+func newQuotaTestProvider(t *testing.T, monthlyCreditLimit *float64) *provider {
 	t.Helper()
-	entries := normalizeEntries([]sdkaccess.APIKeyEntry{{Key: "client-key", Name: "test", Quota: quota}})
+	entry := sdkaccess.APIKeyEntry{Key: "client-key", Name: "test", MonthlyCreditLimit: monthlyCreditLimit}
+	if monthlyCreditLimit != nil {
+		entry.BillingMode = sdkaccess.BillingModePostpaid
+	}
+	entries := normalizeEntries([]sdkaccess.APIKeyEntry{entry})
 	if len(entries) != 1 {
 		t.Fatal("failed to normalize test entry")
 	}
@@ -66,17 +70,24 @@ func TestAuthenticateAtQuotaReturns429(t *testing.T) {
 	if authErr.StatusCode != http.StatusTooManyRequests || authErr.Code != sdkaccess.AuthErrorCodeInsufficientQuota {
 		t.Fatalf("error = %+v, want 429 insufficient_quota", authErr)
 	}
-	if got := authErr.Message; got != "API key monthly quota exceeded ($10.0000 / $10.00)" {
+	if got := authErr.Message; got != "API key monthly credit limit exceeded (credit used 10.0000 / 10.00, prepaid balance 0.0000)" {
 		t.Fatalf("message = %q", got)
 	}
 }
 
-func TestAuthenticateNonPositiveQuotaReturns429(t *testing.T) {
+func TestAuthenticatePrepaidZeroBalanceReturns429(t *testing.T) {
 	billing.ResetForTesting()
 	t.Cleanup(billing.ResetForTesting)
-	quota := 0.0
+	overdraft := 0.0
+	entries := normalizeEntries([]sdkaccess.APIKeyEntry{{
+		Key:            "client-key",
+		Name:           "test",
+		BillingMode:    sdkaccess.BillingModePrepaid,
+		OverdraftLimit: &overdraft,
+	}})
+	p := newProvider("test-provider", entries)
 
-	_, authErr := newQuotaTestProvider(t, &quota).Authenticate(context.Background(), quotaRequest("client-key"))
+	_, authErr := p.Authenticate(context.Background(), quotaRequest("client-key"))
 	if authErr == nil || authErr.Code != sdkaccess.AuthErrorCodeInsufficientQuota {
 		t.Fatalf("error = %+v, want insufficient_quota", authErr)
 	}

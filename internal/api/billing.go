@@ -5,13 +5,14 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/billing"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 )
 
 // configureBilling publishes the current usage database, client-key names, and
 // model prices to the process-wide billing store. It is safe to call on every
 // config reload.
 func configureBilling(cfg *config.Config) {
-	names := make(map[string]string)
+	metas := make(map[string]billing.KeyMeta)
 	dsn := ""
 	var pricing []billing.RateEntry
 	if cfg != nil {
@@ -22,10 +23,17 @@ func configureBilling(cfg *config.Config) {
 			if key == "" {
 				continue
 			}
-			names[billing.HashAPIKey(key)] = strings.TrimSpace(entry.Name)
+			policy, err := entry.ResolveBillingPolicy()
+			if err != nil {
+				policy = sdkaccess.BillingPolicy{Mode: sdkaccess.BillingModeUnlimited}
+			}
+			metas[billing.HashAPIKey(key)] = billing.KeyMeta{
+				Name:   strings.TrimSpace(entry.Name),
+				Policy: policy,
+			}
 		}
 	}
-	billing.Configure(dsn, names)
+	billing.Configure(dsn, metas)
 	billing.ConfigurePricing(pricing)
 }
 

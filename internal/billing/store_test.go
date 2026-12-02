@@ -102,21 +102,14 @@ func TestMonthKeyUsesLocalTimezone(t *testing.T) {
 func TestConfigureUpdatesKeyNamesWithoutReconnecting(t *testing.T) {
 	ResetForTesting()
 	t.Cleanup(ResetForTesting)
+
 	hash := HashAPIKey("named-key")
-	Configure("", map[string]string{hash: "Primary"})
+	Configure("", map[string]KeyMeta{hash: {Name: "Primary"}})
 	if got := KeyName(hash); got != "Primary" {
 		t.Fatalf("KeyName = %q, want Primary", got)
 	}
-	Configure("", map[string]string{hash: "Renamed"})
+	Configure("", map[string]KeyMeta{hash: {Name: "Renamed"}})
 	if got := KeyName(hash); got != "Renamed" {
 		t.Fatalf("KeyName = %q, want Renamed", got)
-	}
-}
-
-func TestFormatMonthlyQuotaMessage(t *testing.T) {
-	got := FormatMonthlyQuotaMessage(1.23456, 1)
-	want := "API key monthly quota exceeded ($1.2346 / $1.00)"
-	if got != want {
-		t.Fatalf("message = %q, want %q", got, want)
 	}
 }

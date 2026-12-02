@@ -77,7 +77,12 @@ func (h *Handler) updateV8APIKeys(c *gin.Context, root *yaml.Node, parts []strin
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_body"})
 			return false
 		}
-		entries = normalizeAPIKeyEntries(next)
+		normalized, errNorm := normalizeAPIKeyEntries(next)
+		if errNorm != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errNorm.Error()})
+			return false
+		}
+		entries = normalized
 	}
 
 	if err = setV8APIKeyEntries(root, parts, entries); err != nil {
