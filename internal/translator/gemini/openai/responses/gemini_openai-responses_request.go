@@ -1034,39 +1034,29 @@ func isResponsesAttachmentPartType(itemType string) bool {
 }
 
 func openAIResponsesAudioMimeType(audioFormat string) string {
-	audioFormat = strings.TrimSpace(audioFormat)
-	if isGenericMIME(audioFormat) {
+	trimmed := strings.TrimSpace(audioFormat)
+	if isGenericMIME(trimmed) {
 		return "audio/wav"
 	}
-	if strings.Contains(audioFormat, "/") {
-		return audioFormat
+	f := strings.ToLower(trimmed)
+	if idx := strings.IndexByte(f, ';'); idx >= 0 {
+		f = strings.TrimSpace(f[:idx])
 	}
-	fLower := strings.ToLower(audioFormat)
-	switch fLower {
-	case "wav":
-		return "audio/wav"
-	case "mp3", "mpeg":
-		return "audio/mpeg"
-	case "ogg":
-		return "audio/ogg"
-	case "flac":
-		return "audio/flac"
-	case "aac":
-		return "audio/aac"
-	case "webm":
-		return "audio/webm"
-	case "pcm16", "pcm":
-		return "audio/pcm"
-	case "g711_ulaw", "g711_alaw":
-		return "audio/basic"
-	case "opus":
-		return "audio/opus"
-	case "m4a":
-		return "audio/mp4"
+	hasAudioPrefix := strings.HasPrefix(f, "audio/")
+	f = strings.TrimPrefix(f, "audio/")
+	f = strings.TrimPrefix(f, ".")
+	switch f {
+	case "", "wav", "x-wav", "wave", "mp3", "mpeg", "mp4", "m4a", "x-m4a",
+		"ogg", "opus", "webm", "flac", "x-flac", "aac", "aiff", "aif", "x-aiff",
+		"pcm16", "pcm", "g711_ulaw", "g711_alaw":
+		return translatorcommon.NormalizeInputAudioMIMEType(f)
 	case "wma":
 		return "audio/x-ms-wma"
 	default:
-		if mapped := misc.MimeTypes[fLower]; mapped != "" && strings.HasPrefix(mapped, "audio/") {
+		if hasAudioPrefix && f != "" {
+			return "audio/" + f
+		}
+		if mapped := misc.MimeTypes[f]; mapped != "" && strings.HasPrefix(mapped, "audio/") {
 			return mapped
 		}
 		return "audio/wav"

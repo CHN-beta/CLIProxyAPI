@@ -1195,20 +1195,7 @@ func antigravityContentRole(role, defaultRole string) string {
 }
 
 func antigravityInputAudioMimeType(format string) string {
-	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "wav":
-		return "audio/wav"
-	case "mp3":
-		return "audio/mpeg"
-	case "flac":
-		return "audio/flac"
-	case "opus":
-		return "audio/opus"
-	case "pcm16":
-		return "audio/pcm"
-	default:
-		return "audio/mpeg"
-	}
+	return translatorcommon.NormalizeInputAudioMIMEType(format)
 }
 
 func antigravityThinkingSummariesIncludeThoughts(summary ojson.Result) (bool, bool) {

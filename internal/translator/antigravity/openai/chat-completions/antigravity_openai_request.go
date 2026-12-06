@@ -737,26 +737,7 @@ func antigravityOpenAIContent(role string, parts [][]byte) []byte {
 }
 
 func antigravityOpenAIAudioMIMEType(format string) string {
-	switch format {
-	case "mp3":
-		return "audio/mpeg"
-	case "ogg":
-		return "audio/ogg"
-	case "flac":
-		return "audio/flac"
-	case "aac":
-		return "audio/aac"
-	case "webm":
-		return "audio/webm"
-	case "pcm16":
-		return "audio/pcm"
-	case "g711_ulaw", "g711_alaw":
-		return "audio/basic"
-	case "", "wav":
-		return "audio/wav"
-	default:
-		return "audio/" + format
-	}
+	return translatorcommon.NormalizeInputAudioMIMEType(format)
 }
 
 type antigravityOpenAIAllowedTools struct {
