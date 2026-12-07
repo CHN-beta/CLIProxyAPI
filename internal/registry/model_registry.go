@@ -2066,15 +2066,33 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		}
 		if model.ContextLength > 0 {
 			result["context_length"] = model.ContextLength
+		} else if model.InputTokenLimit > 0 {
+			result["context_length"] = model.InputTokenLimit
 		}
 		if model.MaxContextLength > 0 {
 			result["max_context_length"] = model.MaxContextLength
 		}
 		if model.MaxCompletionTokens > 0 {
 			result["max_completion_tokens"] = model.MaxCompletionTokens
+			result["max_output_tokens"] = model.MaxCompletionTokens
+		} else if model.OutputTokenLimit > 0 {
+			result["max_output_tokens"] = model.OutputTokenLimit
 		}
 		if len(model.SupportedParameters) > 0 {
 			result["supported_parameters"] = append([]string(nil), model.SupportedParameters...)
+		}
+		if len(model.SupportedInputModalities) > 0 {
+			result["input_modalities"] = append([]string(nil), model.SupportedInputModalities...)
+		}
+		if len(model.SupportedOutputModalities) > 0 {
+			result["output_modalities"] = append([]string(nil), model.SupportedOutputModalities...)
+		}
+		if model.Thinking != nil {
+			if len(model.Thinking.Levels) > 0 {
+				result["supported_reasoning_levels"] = append([]string(nil), model.Thinking.Levels...)
+			} else if model.Thinking.Max > 0 || model.Thinking.DynamicAllowed {
+				result["reasoning"] = true
+			}
 		}
 		return result
 

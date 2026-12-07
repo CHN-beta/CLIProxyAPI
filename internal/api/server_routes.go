@@ -1115,6 +1115,7 @@ func (s *Server) handleHomeModels(c *gin.Context) {
 		return
 	}
 
+	cfg := s.getConfig()
 	filtered := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		model := map[string]any{
@@ -1126,6 +1127,27 @@ func (s *Server) handleHomeModels(c *gin.Context) {
 		}
 		if entry.ownedBy != "" {
 			model["owned_by"] = entry.ownedBy
+		}
+		if contextLength := resolveHomeModelMaxContextLength(entry, cfg); contextLength > 0 {
+			model["context_length"] = contextLength
+		} else if entry.contextLength > 0 {
+			model["context_length"] = entry.contextLength
+		}
+		if entry.maxCompletionTokens > 0 {
+			model["max_output_tokens"] = entry.maxCompletionTokens
+		}
+		if len(entry.supportedInputModalities) > 0 {
+			model["input_modalities"] = append([]string(nil), entry.supportedInputModalities...)
+		}
+		if len(entry.supportedOutputModalities) > 0 {
+			model["output_modalities"] = append([]string(nil), entry.supportedOutputModalities...)
+		}
+		if entry.thinking != nil {
+			if len(entry.thinking.Levels) > 0 {
+				model["supported_reasoning_levels"] = append([]string(nil), entry.thinking.Levels...)
+			} else if entry.thinking.Max > 0 || entry.thinking.DynamicAllowed {
+				model["reasoning"] = true
+			}
 		}
 		filtered = append(filtered, model)
 	}

@@ -82,7 +82,8 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	// Get all available models
 	allModels := h.Models()
 
-	// Filter to only include the 4 required fields: id, object, created, owned_by
+	// Keep core OpenAI fields (id, object, created, owned_by) and expose non-empty
+	// model capability metadata aligned with OpenAI-compatible discovery clients.
 	filteredModels := make([]map[string]any, len(allModels))
 	for i, model := range allModels {
 		filteredModel := map[string]any{
@@ -100,6 +101,30 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 			filteredModel["owned_by"] = ownedBy
 		}
 
+		if maxCtx, ok := positiveIntField(model["max_context_length"]); ok {
+			filteredModel["context_length"] = maxCtx
+		} else if ctxLen, ok := positiveIntField(model["context_length"]); ok {
+			filteredModel["context_length"] = ctxLen
+		}
+
+		if maxOut, ok := positiveIntField(model["max_output_tokens"]); ok {
+			filteredModel["max_output_tokens"] = maxOut
+		} else if maxComp, ok := positiveIntField(model["max_completion_tokens"]); ok {
+			filteredModel["max_output_tokens"] = maxComp
+		}
+
+		if modalities, ok := nonEmptyStringSliceField(model["input_modalities"]); ok {
+			filteredModel["input_modalities"] = modalities
+		}
+		if modalities, ok := nonEmptyStringSliceField(model["output_modalities"]); ok {
+			filteredModel["output_modalities"] = modalities
+		}
+		if levels, ok := nonEmptyStringSliceField(model["supported_reasoning_levels"]); ok {
+			filteredModel["supported_reasoning_levels"] = levels
+		} else if reasoning, ok := model["reasoning"].(bool); ok && reasoning {
+			filteredModel["reasoning"] = true
+		}
+
 		filteredModels[i] = filteredModel
 	}
 
@@ -107,6 +132,29 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 		"object": "list",
 		"data":   filteredModels,
 	})
+}
+
+func positiveIntField(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, v > 0
+	case int64:
+		return int(v), v > 0
+	default:
+		return 0, false
+	}
+}
+
+func nonEmptyStringSliceField(raw any) ([]string, bool) {
+	switch v := raw.(type) {
+	case []string:
+		if len(v) == 0 {
+			return nil, false
+		}
+		return append([]string(nil), v...), true
+	default:
+		return nil, false
+	}
 }
 
 // ChatCompletions handles the /v1/chat/completions endpoint.
