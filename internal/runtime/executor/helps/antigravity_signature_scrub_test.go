@@ -308,3 +308,246 @@ func TestScrubForeignAntigravityThoughtSignaturesMergesAdjacentUserTurnsForAnthr
 		}
 	})
 }
+
+func TestScrubForeignAntigravityThoughtSignaturesNonFailoverUnverifiedAndCamelCase(t *testing.T) {
+	cache.ClearAntigravityCredentialSignatures()
+	t.Cleanup(cache.ClearAntigravityCredentialSignatures)
+
+	const scope = "scope-current"
+	ownedGeminiSig := signaturetest.GeminiTinkEnvelope(0x31)
+	unverifiedGeminiSig1 := signaturetest.GeminiTinkEnvelope(0x32)
+	unverifiedGeminiSig2 := signaturetest.GeminiTinkEnvelope(0x33)
+	unverifiedClaudeSig := signaturetest.AntigravityCAQSWithChannel(34)
+	sentinel := internalsignature.GeminiSkipThoughtSignatureValidator
+
+	cache.RecordAntigravityCredentialSignatureContext(context.Background(), scope, ownedGeminiSig)
+
+	t.Run("gemini non-failover scrubs unverified signatures while preserving owned signature", func(t *testing.T) {
+		raw := []byte(`{
+			"request": {
+				"contents": [
+					{"role": "user", "parts": [{"text": "hi"}]},
+					{"role": "model", "parts": [
+						{"text": "thinking", "thought": true, "thoughtSignature": "` + unverifiedGeminiSig1 + `"},
+						{"functionCall": {"name": "search", "args": {}}, "thoughtSignature": "` + unverifiedGeminiSig1 + `"},
+						{"functionCall": {"name": "fetch", "args": {}}, "thoughtSignature": "` + unverifiedGeminiSig2 + `"},
+						{"text": "answer", "thoughtSignature": "` + unverifiedGeminiSig2 + `"}
+					]},
+					{"role": "user", "parts": [{"text": "next"}]},
+					{"role": "model", "parts": [
+						{"functionCall": {"name": "owned_tool", "args": {}}, "thoughtSignature": "` + ownedGeminiSig + `"}
+					]}
+				]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "gemini-3-flash", false)
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected scrubbed doc to pass ownership check: %s", doc.String())
+		}
+		if got := doc.Get("request.contents.1.parts.0.thoughtSignature").String(); got != "" {
+			t.Fatalf("thought part signature should be stripped, got %q", got)
+		}
+		if got := doc.Get("request.contents.1.parts.1.thoughtSignature").String(); got != sentinel {
+			t.Fatalf("first functionCall signature = %q, want %q", got, sentinel)
+		}
+		if got := doc.Get("request.contents.1.parts.2.thoughtSignature").String(); got != "" {
+			t.Fatalf("second functionCall signature should be stripped, got %q", got)
+		}
+		if got := doc.Get("request.contents.1.parts.3.thoughtSignature").String(); got != "" {
+			t.Fatalf("text part signature should be stripped, got %q", got)
+		}
+		if got := doc.Get("request.contents.3.parts.0.thoughtSignature").String(); got != ownedGeminiSig {
+			t.Fatalf("owned signature should be preserved, got %q", got)
+		}
+	})
+
+	t.Run("claude non-failover drops unverified thought block and merges adjacent user turns without sentinel", func(t *testing.T) {
+		raw := []byte(`{
+			"request": {
+				"contents": [
+					{"role": "user", "parts": [{"text": "turn 1"}]},
+					{"role": "model", "parts": [{"text": "unverified thought", "thought": true, "thoughtSignature": "` + unverifiedClaudeSig + `"}]},
+					{"role": "user", "parts": [{"text": "turn 2"}]}
+				]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "claude-sonnet-4-6", false)
+		out := doc.String()
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected scrubbed claude doc to pass ownership check: %s", out)
+		}
+		if strings.Contains(out, sentinel) {
+			t.Fatalf("claude scrub must not inject gemini sentinel: %s", out)
+		}
+		contents := doc.Get("request.contents").Array()
+		if len(contents) != 1 {
+			t.Fatalf("contents len = %d, want 1 merged user turn; body=%s", len(contents), out)
+		}
+		parts := contents[0].Get("parts").Array()
+		if len(parts) != 2 || parts[0].Get("text").String() != "turn 1" || parts[1].Get("text").String() != "turn 2" {
+			t.Fatalf("merged user parts = %s, want [turn 1, turn 2]", contents[0].Get("parts").Raw)
+		}
+	})
+
+	t.Run("camelCase extraContent.google.thoughtSignature is scrubbed completely", func(t *testing.T) {
+		raw := []byte(`{
+			"request": {
+				"contents": [
+					{"role": "user", "parts": [{"text": "hi"}]},
+					{"role": "model", "parts": [
+						{"text": "hello", "extraContent": {"google": {"thoughtSignature": "` + unverifiedGeminiSig1 + `"}}}
+					]}
+				]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "gemini-3-flash", false)
+		out := doc.String()
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected doc with scrubbed extraContent to pass ownership check: %s", out)
+		}
+		if doc.Get("request.contents.1.parts.0.extraContent").Exists() {
+			t.Fatalf("empty extraContent should be removed after scrubbing, body=%s", out)
+		}
+		if strings.Contains(out, unverifiedGeminiSig1) {
+			t.Fatalf("unverified signature leaked in body: %s", out)
+		}
+	})
+
+	t.Run("empty scope and context-bound empty scope align with AntigravityRequestSignaturesOwned", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+		}{
+			{name: "bare_context_empty_scope", ctx: context.Background()},
+			{name: "bound_empty_scope_in_context", ctx: cache.WithSignatureCacheScope(context.Background(), "")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := []byte(`{
+					"request": {
+						"contents": [
+							{"role": "user", "parts": [{"text": "hi"}]},
+							{"role": "model", "parts": [
+								{"functionCall": {"name": "tool", "args": {}}, "thoughtSignature": "` + unverifiedGeminiSig1 + `"},
+								{"text": "ans", "thoughtSignature": "` + unverifiedGeminiSig2 + `"}
+							]}
+						]
+					}
+				}`)
+				doc := ojson.NewDoc(raw)
+				ScrubForeignAntigravityThoughtSignaturesForScopeDoc(tc.ctx, doc, "", "gemini-3-flash", false)
+				if !AntigravityRequestSignaturesOwned(tc.ctx, doc, "") {
+					t.Fatalf("expected scrubbed doc with empty scope to pass ownership check: %s", doc.String())
+				}
+				if got := doc.Get("request.contents.1.parts.0.thoughtSignature").String(); got != sentinel {
+					t.Fatalf("first functionCall signature = %q, want %q", got, sentinel)
+				}
+				if doc.Get("request.contents.1.parts.1.thoughtSignature").Exists() {
+					t.Fatalf("text part signature should be stripped: %s", doc.String())
+				}
+			})
+		}
+	})
+
+	t.Run("claude non-failover drops thought with mixed unverified and gemini sentinel and preserves owned", func(t *testing.T) {
+		ownedClaudeSig := signaturetest.AntigravityCAQSWithChannel(35)
+		cache.RecordAntigravityCredentialSignatureContext(context.Background(), scope, ownedClaudeSig)
+		raw := []byte(`{
+			"request": {
+				"contents": [
+					{"role": "user", "parts": [{"text": "turn 1"}]},
+					{"role": "model", "parts": [
+						{"text": "bad thought", "thought": true, "thoughtSignature": "` + unverifiedClaudeSig + `", "thought_signature": "` + sentinel + `"},
+						{"text": "good thought", "thought": true, "thoughtSignature": "` + ownedClaudeSig + `"}
+					]},
+					{"role": "user", "parts": [{"text": "turn 2"}]}
+				]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "claude-sonnet-4-6", false)
+		out := doc.String()
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected scrubbed claude doc to pass ownership check: %s", out)
+		}
+		if strings.Contains(out, sentinel) || strings.Contains(out, unverifiedClaudeSig) {
+			t.Fatalf("claude scrub leaked sentinel or unverified sig: %s", out)
+		}
+		parts := doc.Get("request.contents.1.parts").Array()
+		if len(parts) != 1 || parts[0].Get("text").String() != "good thought" || parts[0].Get("thoughtSignature").String() != ownedClaudeSig {
+			t.Fatalf("expected only owned claude thought to survive, got %s", doc.Get("request.contents.1.parts").Raw)
+		}
+	})
+
+	t.Run("systemInstruction and system_instruction duplicate keys and non-text parts are scrubbed", func(t *testing.T) {
+		raw := []byte(`{
+			"request": {
+				"systemInstruction": {"parts": [{"text": "stale dup", "thoughtSignature": "` + unverifiedGeminiSig1 + `"}]},
+				"systemInstruction": {"parts": [
+					{"inlineData": {"mimeType": "text/plain", "data": "aGk="}, "thoughtSignature": "` + unverifiedGeminiSig1 + `"},
+					{"text": "owned sys", "thoughtSignature": "` + ownedGeminiSig + `"}
+				]},
+				"system_instruction": {"parts": [{"text": "snake sys", "thoughtSignature": "` + unverifiedGeminiSig2 + `"}]},
+				"contents": [{"role": "user", "parts": [{"text": "hello"}]}]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "gemini-3-flash", false)
+		out := doc.String()
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected scrubbed systemInstruction doc to pass ownership check: %s", out)
+		}
+		if strings.Contains(out, unverifiedGeminiSig1) || strings.Contains(out, unverifiedGeminiSig2) || strings.Contains(out, sentinel) {
+			t.Fatalf("systemInstruction leaked unverified sig or injected sentinel: %s", out)
+		}
+		if doc.Get("request.systemInstruction.parts.0.thoughtSignature").Exists() {
+			t.Fatalf("non-text systemInstruction part signature should be stripped: %s", out)
+		}
+		if got := doc.Get("request.systemInstruction.parts.1.thoughtSignature").String(); got != ownedGeminiSig {
+			t.Fatalf("owned systemInstruction signature should be preserved, got %q", got)
+		}
+		if doc.Get("request.system_instruction.parts.0.thoughtSignature").Exists() {
+			t.Fatalf("snake_case system_instruction signature should be stripped: %s", out)
+		}
+	})
+
+	t.Run("extraContent preserves sibling google fields and deduplicates duplicate extraContent keys", func(t *testing.T) {
+		raw := []byte(`{
+			"request": {
+				"contents": [
+					{"role": "user", "parts": [{"text": "hi"}]},
+					{"role": "model", "parts": [
+						{
+							"text": "hello",
+							"extraContent": {"google": {"thoughtSignature": "` + unverifiedGeminiSig1 + `"}},
+							"extraContent": {"google": {"thoughtSignature": "` + unverifiedGeminiSig2 + `", "keepMe": "yes"}}
+						}
+					]}
+				]
+			}
+		}`)
+		doc := ojson.NewDoc(raw)
+		ScrubForeignAntigravityThoughtSignaturesForScopeDoc(context.Background(), doc, scope, "gemini-3-flash", false)
+		out := doc.String()
+
+		if !AntigravityRequestSignaturesOwned(context.Background(), doc, scope) {
+			t.Fatalf("expected doc with deduplicated extraContent to pass ownership check: %s", out)
+		}
+		if strings.Contains(out, unverifiedGeminiSig1) || strings.Contains(out, unverifiedGeminiSig2) {
+			t.Fatalf("unverified signature leaked in body: %s", out)
+		}
+		if got := doc.Get("request.contents.1.parts.0.extraContent.google.keepMe").String(); got != "yes" {
+			t.Fatalf("expected sibling google field keepMe=yes to be preserved, body=%s", out)
+		}
+		if doc.Get("request.contents.1.parts.0.extraContent.google.thoughtSignature").Exists() {
+			t.Fatalf("thoughtSignature inside extraContent.google should be deleted, body=%s", out)
+		}
+	})
+}

@@ -4,12 +4,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	internalsignature "github.com/router-for-me/CLIProxyAPI/v8/internal/signature"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/signature/signaturetest"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -149,5 +151,177 @@ func TestAntigravityExecutor401RefreshReturnsRequestStop(t *testing.T) {
 	got, ok := antigravity401RefreshErrorToReturn(original)
 	if !ok || got == nil || got.Error() != original.Error() {
 		t.Fatalf("refresh policy stop became the previous unauthorized response: (%v, %t)", got, ok)
+	}
+}
+
+func TestAntigravityNonFailoverScrubsUnverifiedAndCamelCaseSignaturesEndToEnd(t *testing.T) {
+	cache.ClearAntigravityCredentialSignatures()
+	t.Cleanup(cache.ClearAntigravityCredentialSignatures)
+
+	const model = "gemini-3-flash"
+	ownedSig := signaturetest.GeminiTinkEnvelope(0x41)
+	unverifiedSig := signaturetest.GeminiTinkEnvelope(0x42)
+	camelSig := signaturetest.GeminiTinkEnvelope(0x43)
+	sentinel := internalsignature.GeminiSkipThoughtSignatureValidator
+
+	seenBodies := make(chan []byte, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, errRead := io.ReadAll(r.Body)
+		if errRead != nil {
+			t.Error(errRead)
+			return
+		}
+		seenBodies <- body
+		if r.URL.Path == antigravityCountTokensPath {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"totalTokens":42}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`))
+	}))
+	defer server.Close()
+
+	credential := testAntigravityAuth(server.URL)
+	credential.ID = "account-unverified-e2e"
+	credential.Metadata["project_id"] = "project-unverified-e2e"
+	cache.RecordAntigravityCredentialSignatureContext(t.Context(), antigravitySignatureOwnershipScope(credential), ownedSig)
+
+	payload := []byte(`{
+		"contents": [
+			{"role": "user", "parts": [{"text": "start"}]},
+			{"role": "model", "parts": [
+				{"text": "thinking", "thought": true, "thoughtSignature": "` + unverifiedSig + `"},
+				{"functionCall": {"name": "lookup", "args": {}}, "thoughtSignature": "` + unverifiedSig + `"},
+				{"text": "camel", "extraContent": {"google": {"thoughtSignature": "` + camelSig + `"}}}
+			]},
+			{"role": "user", "parts": [{"functionResponse": {"name": "lookup", "response": {"ok": true}}}]},
+			{"role": "model", "parts": [
+				{"functionCall": {"name": "owned_call", "args": {}}, "thoughtSignature": "` + ownedSig + `"}
+			]},
+			{"role": "user", "parts": [{"functionResponse": {"name": "owned_call", "response": {"ok": true}}}]}
+		]
+	}`)
+	exec := NewAntigravityExecutor(&config.Config{})
+	opts := cliproxyexecutor.Options{OriginalRequest: payload, SourceFormat: sdktranslator.FormatGemini}
+	req := cliproxyexecutor.Request{Model: model, Payload: payload}
+
+	verifyWire := func(t *testing.T, label string) {
+		t.Helper()
+		var body []byte
+		select {
+		case body = <-seenBodies:
+		default:
+			t.Fatalf("%s: expected upstream request to be sent", label)
+		}
+		raw := string(body)
+		if strings.Contains(raw, unverifiedSig) || strings.Contains(raw, camelSig) {
+			t.Fatalf("%s: unverified signature leaked to upstream: %s", label, raw)
+		}
+		if ojson.GetBytes(body, "request.contents.1.parts.0.thoughtSignature").Exists() {
+			t.Fatalf("%s: thought part signature should be stripped: %s", label, raw)
+		}
+		if got := ojson.GetBytes(body, "request.contents.1.parts.1.thoughtSignature").String(); got != sentinel {
+			t.Fatalf("%s: first functionCall signature = %q, want %q", label, got, sentinel)
+		}
+		if ojson.GetBytes(body, "request.contents.1.parts.2.extraContent").Exists() {
+			t.Fatalf("%s: camelCase extraContent should be stripped: %s", label, raw)
+		}
+		if got := ojson.GetBytes(body, "request.contents.1.parts.2.text").String(); got != "camel" {
+			t.Fatalf("%s: text part content should be preserved, got %q", label, got)
+		}
+		if got := ojson.GetBytes(body, "request.contents.3.parts.0.thoughtSignature").String(); got != ownedSig {
+			t.Fatalf("%s: owned signature should be preserved, got %q", label, got)
+		}
+	}
+
+	if _, err := exec.Execute(t.Context(), credential, req, opts); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	verifyWire(t, "Execute")
+
+	streamRes, err := exec.ExecuteStream(t.Context(), credential, req, opts)
+	if err != nil {
+		t.Fatalf("ExecuteStream failed: %v", err)
+	}
+	for chunk := range streamRes.Chunks {
+		if chunk.Err != nil {
+			t.Fatalf("ExecuteStream chunk error: %v", chunk.Err)
+		}
+	}
+	verifyWire(t, "ExecuteStream")
+
+	if _, err := exec.CountTokens(t.Context(), credential, req, opts); err != nil {
+		t.Fatalf("CountTokens failed: %v", err)
+	}
+	verifyWire(t, "CountTokens")
+}
+
+func TestAntigravityClaudeNonFailoverDropsUnverifiedThoughtSignatureWithoutSentinel(t *testing.T) {
+	cache.ClearAntigravityCredentialSignatures()
+	t.Cleanup(cache.ClearAntigravityCredentialSignatures)
+
+	const model = "claude-sonnet-4-6"
+	unverifiedClaudeSig := signaturetest.AntigravityCAQSWithChannel(44)
+	sentinel := internalsignature.GeminiSkipThoughtSignatureValidator
+
+	seenBodies := make(chan []byte, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, errRead := io.ReadAll(r.Body)
+		if errRead != nil {
+			t.Error(errRead)
+			return
+		}
+		seenBodies <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`))
+	}))
+	defer server.Close()
+
+	credential := testAntigravityAuth(server.URL)
+	credential.ID = "account-claude-unverified"
+	credential.Metadata["project_id"] = "project-claude-unverified"
+
+	payload := []byte(`{
+		"request": {
+			"contents": [
+				{"role": "user", "parts": [{"text": "turn 1"}]},
+				{"role": "model", "parts": [{"text": "stale thought", "thought": true, "thoughtSignature": "` + unverifiedClaudeSig + `"}]},
+				{"role": "user", "parts": [{"text": "turn 2"}]}
+			]
+		}
+	}`)
+	exec := NewAntigravityExecutor(&config.Config{})
+	opts := cliproxyexecutor.Options{OriginalRequest: payload, SourceFormat: sdktranslator.FormatAntigravity}
+	req := cliproxyexecutor.Request{Model: model, Payload: payload}
+
+	if _, err := exec.Execute(t.Context(), credential, req, opts); err != nil {
+		t.Fatalf("Claude Execute failed: %v", err)
+	}
+	var body []byte
+	select {
+	case body = <-seenBodies:
+	default:
+		t.Fatal("expected upstream request to be sent")
+	}
+	raw := string(body)
+	if strings.Contains(raw, unverifiedClaudeSig) {
+		t.Fatalf("unverified Claude signature leaked to upstream: %s", raw)
+	}
+	if strings.Contains(raw, sentinel) {
+		t.Fatalf("Claude request must not inject Gemini sentinel: %s", raw)
+	}
+	contents := ojson.GetBytes(body, "request.contents").Array()
+	if len(contents) != 1 {
+		t.Fatalf("expected adjacent user turns to merge into 1 turn, got %d: %s", len(contents), raw)
+	}
+	parts := contents[0].Get("parts").Array()
+	if len(parts) != 2 || parts[0].Get("text").String() != "turn 1" || parts[1].Get("text").String() != "turn 2" {
+		t.Fatalf("unexpected merged user parts: %s", contents[0].Get("parts").Raw)
 	}
 }
