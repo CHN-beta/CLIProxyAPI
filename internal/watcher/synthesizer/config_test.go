@@ -1498,3 +1498,59 @@ func TestConfigSynthesizer_EmptyConnectionPoolBlockOptsIn(t *testing.T) {
 		t.Fatalf("keyless OpenAI-compatible entry lost its group connection-pool block: %+v", keylessAuths)
 	}
 }
+
+func TestConfigSynthesizer_OpenAICompatibility_DisabledAndKeyless(t *testing.T) {
+	cfg := &config.Config{
+		OpenAICompatibility: []config.OpenAICompatibility{
+			{
+				Name:     "keyed-disabled",
+				BaseURL:  "https://keyed.example.com/v1",
+				Disabled: true,
+				APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+					{APIKey: "sk-1"},
+				},
+			},
+			{
+				Name:     "keyless-disabled",
+				BaseURL:  "http://127.0.0.1:11434/v1",
+				Disabled: true,
+			},
+			{
+				Name:     "keyless-enabled",
+				BaseURL:  "http://127.0.0.1:11435/v1",
+				Disabled: false,
+			},
+		},
+	}
+
+	auths, err := NewConfigSynthesizer().Synthesize(&SynthesisContext{
+		Config:      cfg,
+		Now:         time.Now(),
+		IDGenerator: NewStableIDGenerator(),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(auths) != 3 {
+		t.Fatalf("expected 3 synthesized auths (including disabled), got %d", len(auths))
+	}
+
+	for i, a := range auths {
+		if !coreauth.IsConfigAPIKeyAuth(a) {
+			t.Errorf("auth[%d] (%s): expected IsConfigAPIKeyAuth=true, attrs=%v", i, a.ID, a.Attributes)
+		}
+		if a.Attributes[coreauth.AttributeAuthKind] != coreauth.AuthKindAPIKey {
+			t.Errorf("auth[%d] (%s): expected auth_kind=%q, got %q", i, a.ID, coreauth.AuthKindAPIKey, a.Attributes[coreauth.AttributeAuthKind])
+		}
+	}
+
+	if !auths[0].Disabled || auths[0].Status != coreauth.StatusDisabled {
+		t.Errorf("auth[0] expected Disabled=true Status=disabled, got Disabled=%v Status=%s", auths[0].Disabled, auths[0].Status)
+	}
+	if !auths[1].Disabled || auths[1].Status != coreauth.StatusDisabled {
+		t.Errorf("auth[1] expected Disabled=true Status=disabled, got Disabled=%v Status=%s", auths[1].Disabled, auths[1].Status)
+	}
+	if auths[2].Disabled || auths[2].Status != coreauth.StatusActive {
+		t.Errorf("auth[2] expected Disabled=false Status=active, got Disabled=%v Status=%s", auths[2].Disabled, auths[2].Status)
+	}
+}

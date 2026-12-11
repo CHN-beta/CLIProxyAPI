@@ -334,11 +334,13 @@ func (s *Service) registerConfigAPIKeyAuths(ctx context.Context, cfg *config.Con
 
 	registrationCtx := coreauth.WithDeferredAPIKeyModelAliasRebuild(ctx)
 	tasks := make([]modelRegistrationTask, 0, len(auths))
+	desiredIDs := make(map[string]struct{}, len(auths))
 	needsAliasRebuild := false
 	for _, auth := range auths {
 		if !coreauth.IsConfigAPIKeyAuth(auth) {
 			continue
 		}
+		desiredIDs[auth.ID] = struct{}{}
 		prepared := s.prepareCoreAuthForModelRegistration(registrationCtx, auth)
 		if prepared == nil {
 			continue
@@ -352,6 +354,16 @@ func (s *Service) registerConfigAPIKeyAuths(ctx context.Context, cfg *config.Con
 				s.completeModelRegistrationForAuthWithCache(registrationCtx, authForRegistration, compatCache)
 			},
 		})
+	}
+	for _, existing := range s.coreManager.List() {
+		if !coreauth.IsConfigAPIKeyAuth(existing) {
+			continue
+		}
+		if _, ok := desiredIDs[existing.ID]; ok {
+			continue
+		}
+		s.applyCoreAuthRemoval(registrationCtx, existing.ID)
+		needsAliasRebuild = true
 	}
 	if needsAliasRebuild {
 		s.coreManager.RefreshAPIKeyModelAlias()

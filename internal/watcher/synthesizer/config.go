@@ -369,8 +369,9 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 	out := make([]*coreauth.Auth, 0)
 	for i := range cfg.OpenAICompatibility {
 		compat := &cfg.OpenAICompatibility[i]
+		status := coreauth.StatusActive
 		if compat.Disabled {
-			continue
+			status = coreauth.StatusDisabled
 		}
 		prefix := strings.TrimSpace(compat.Prefix)
 		providerName := strings.ToLower(strings.TrimSpace(compat.Name))
@@ -400,6 +401,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 				"compat_name":  compat.Name,
 				"provider_key": internalProviderKey,
 				"config_index": strconv.Itoa(i),
+				coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey,
 			}
 			metadata := map[string]any{}
 			if disableCooling != nil {
@@ -423,7 +425,8 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 				Provider:            internalProviderKey,
 				Label:               compat.Name,
 				Prefix:              prefix,
-				Status:              coreauth.StatusActive,
+				Disabled:            compat.Disabled,
+				Status:              status,
 				ProxyURL:            proxyURL,
 				Attributes:          attrs,
 				Metadata:            metadata,
@@ -452,6 +455,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 				"compat_name":  compat.Name,
 				"provider_key": internalProviderKey,
 				"config_index": strconv.Itoa(i),
+				coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey,
 			}
 			metadata := map[string]any{}
 			if disableCooling != nil {
@@ -471,7 +475,8 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 				Provider:            internalProviderKey,
 				Label:               compat.Name,
 				Prefix:              prefix,
-				Status:              coreauth.StatusActive,
+				Disabled:            compat.Disabled,
+				Status:              status,
 				Attributes:          attrs,
 				Metadata:            metadata,
 				CreatedAt:           now,

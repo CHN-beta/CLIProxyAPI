@@ -170,6 +170,43 @@ func toggleConfigAPIKeyExcludedAll(cfg *config.Config, auth *coreauth.Auth, disa
 			return true, nil
 		}
 	}
+	for i := range cfg.OpenAICompatibility {
+		compat := &cfg.OpenAICompatibility[i]
+		providerName := strings.ToLower(strings.TrimSpace(compat.Name))
+		if providerName == "" {
+			providerName = "openai-compatibility"
+		}
+		base := strings.TrimSpace(compat.BaseURL)
+		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
+		if len(compat.APIKeyEntries) == 0 {
+			effectivePool := synthesizer.OpenAICompatConnectionPool(compat, nil)
+			idParts := []string{base}
+			if poolID := config.FormatConnectionPoolDedupID(effectivePool); poolID != "" {
+				idParts = append(idParts, poolID)
+			}
+			id, _ := idGen.Next(idKind, idParts...)
+			if id == authID {
+				compat.Disabled = disable
+				return true, nil
+			}
+			continue
+		}
+		for j := range compat.APIKeyEntries {
+			entry := &compat.APIKeyEntries[j]
+			key := strings.TrimSpace(entry.APIKey)
+			proxyURL := strings.TrimSpace(entry.ProxyURL)
+			effectivePool := synthesizer.OpenAICompatConnectionPool(compat, entry)
+			idParts := []string{key, base, proxyURL}
+			if poolID := config.FormatConnectionPoolDedupID(effectivePool); poolID != "" {
+				idParts = append(idParts, poolID)
+			}
+			id, _ := idGen.Next(idKind, idParts...)
+			if id == authID {
+				compat.Disabled = disable
+				return true, nil
+			}
+		}
+	}
 
 	return false, nil
 }
