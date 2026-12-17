@@ -976,9 +976,6 @@ func resolveOpenAICompatAPIKeyProxyURL(cfg *config.Config, auth *coreauth.Auth, 
 		return ""
 	}
 	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" {
-		return ""
-	}
 	candidates := make([]string, 0, 3)
 	if v := strings.TrimSpace(compatName); v != "" {
 		candidates = append(candidates, v)
@@ -997,13 +994,18 @@ func resolveOpenAICompatAPIKeyProxyURL(cfg *config.Config, auth *coreauth.Auth, 
 		}
 		for _, candidate := range candidates {
 			if candidate != "" && strings.EqualFold(strings.TrimSpace(candidate), compat.Name) {
-				for j := range compat.APIKeyEntries {
-					entry := &compat.APIKeyEntries[j]
-					if strings.EqualFold(strings.TrimSpace(entry.APIKey), apiKey) {
-						return strings.TrimSpace(entry.ProxyURL)
+				if apiKey != "" {
+					for j := range compat.APIKeyEntries {
+						entry := &compat.APIKeyEntries[j]
+						if strings.EqualFold(strings.TrimSpace(entry.APIKey), apiKey) {
+							if proxyURL := strings.TrimSpace(entry.ProxyURL); proxyURL != "" {
+								return proxyURL
+							}
+							return strings.TrimSpace(compat.ProxyURL)
+						}
 					}
 				}
-				return ""
+				return strings.TrimSpace(compat.ProxyURL)
 			}
 		}
 	}

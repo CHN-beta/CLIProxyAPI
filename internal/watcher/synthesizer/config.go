@@ -46,6 +46,24 @@ func authProxyConnectionPool(pool *config.ProxyConnectionPoolConfig) *coreauth.P
 // openAICompatConnectionPool resolves the pool override for one OpenAI-compatible
 // key: the per-key block wins field by field, so a key that overrides only one value
 // keeps inheriting the provider-group default for the rest.
+// OpenAICompatProxyURL resolves the effective proxy-url for an OpenAI-compatible entry.
+// A non-empty per-key proxy-url overrides the provider-group default.
+func OpenAICompatProxyURL(compat *config.OpenAICompatibility, entry *config.OpenAICompatibilityAPIKey) string {
+	return openAICompatProxyURL(compat, entry)
+}
+
+func openAICompatProxyURL(compat *config.OpenAICompatibility, entry *config.OpenAICompatibilityAPIKey) string {
+	if entry != nil {
+		if proxyURL := strings.TrimSpace(entry.ProxyURL); proxyURL != "" {
+			return proxyURL
+		}
+	}
+	if compat != nil {
+		return strings.TrimSpace(compat.ProxyURL)
+	}
+	return ""
+}
+
 // OpenAICompatConnectionPool resolves the effective connection-pool config for an OpenAI-compatible entry.
 func OpenAICompatConnectionPool(compat *config.OpenAICompatibility, entry *config.OpenAICompatibilityAPIKey) *config.ProxyConnectionPoolConfig {
 	return openAICompatConnectionPool(compat, entry)
@@ -387,7 +405,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 		for j := range compat.APIKeyEntries {
 			entry := &compat.APIKeyEntries[j]
 			key := strings.TrimSpace(entry.APIKey)
-			proxyURL := strings.TrimSpace(entry.ProxyURL)
+			proxyURL := openAICompatProxyURL(compat, entry)
 			effectivePool := openAICompatConnectionPool(compat, entry)
 			idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
 			idParts := []string{key, base, proxyURL}
@@ -442,9 +460,13 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 		}
 		// Fallback: create entry without API key if no APIKeyEntries
 		if createdEntries == 0 {
+			proxyURL := openAICompatProxyURL(compat, nil)
 			effectivePool := openAICompatConnectionPool(compat, nil)
 			idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
 			idParts := []string{base}
+			if proxyURL != "" {
+				idParts = append(idParts, proxyURL)
+			}
 			if poolID := config.FormatConnectionPoolDedupID(effectivePool); poolID != "" {
 				idParts = append(idParts, poolID)
 			}
@@ -477,6 +499,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 				Prefix:              prefix,
 				Disabled:            compat.Disabled,
 				Status:              status,
+				ProxyURL:            proxyURL,
 				Attributes:          attrs,
 				Metadata:            metadata,
 				CreatedAt:           now,

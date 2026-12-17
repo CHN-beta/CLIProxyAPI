@@ -895,6 +895,54 @@ api-keys:
 	}
 }
 
+func TestConfigV8OpenAICompatibilityGroupProxyURLToggleDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	raw := `config-version: 8
+server:
+  port: 8317
+api-keys:
+  openai-compatibility:
+    - name: deepseek
+      base-url: "https://api.deepseek.com"
+      proxy-url: "direct"
+      keys:
+        - api-key: "sk-deepseek-1"
+      models:
+        - name: "deepseek-chat"
+`
+	if errWrite := os.WriteFile(file, []byte(raw), 0600); errWrite != nil {
+		t.Fatal(errWrite)
+	}
+	cfg, errLoad := config.LoadConfig(file)
+	if errLoad != nil {
+		t.Fatal(errLoad)
+	}
+	if len(cfg.OpenAICompatibility) != 1 || cfg.OpenAICompatibility[0].ProxyURL != "direct" {
+		t.Fatalf("loaded proxy-url = %+v, want direct", cfg.OpenAICompatibility)
+	}
+	h := &Handler{cfg: cfg, configFilePath: file}
+	router := gin.New()
+	router.PUT("/v8/management/config/*path", h.ConfigV8)
+
+	jsonUpdate := `[{"name":"deepseek","base-url":"https://api.deepseek.com","proxy-url":"direct","disabled":true,"keys":[{"api-key":"sk-deepseek-1"}],"models":[{"name":"deepseek-chat"}]}]`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/v8/management/config/api-keys/openai-compatibility", strings.NewReader(jsonUpdate))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT failed: status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	loaded, errReload := config.LoadConfig(file)
+	if errReload != nil {
+		t.Fatalf("LoadConfig after PUT failed: %v", errReload)
+	}
+	if len(loaded.OpenAICompatibility) != 1 || !loaded.OpenAICompatibility[0].Disabled || loaded.OpenAICompatibility[0].ProxyURL != "direct" {
+		t.Fatalf("unexpected reloaded entry: %+v", loaded.OpenAICompatibility)
+	}
+}
+
 func TestConfigV8InjectsDistinctAuthIndexesForDistinctConnectionPools(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	file := filepath.Join(t.TempDir(), "config.yaml")

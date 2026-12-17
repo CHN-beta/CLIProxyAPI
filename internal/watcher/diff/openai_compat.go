@@ -98,6 +98,9 @@ func describeOpenAICompatibilityUpdate(oldEntry, newEntry config.OpenAICompatibi
 	if !equalStringMap(oldEntry.Headers, newEntry.Headers) {
 		details = append(details, "headers updated")
 	}
+	if strings.TrimSpace(oldEntry.ProxyURL) != strings.TrimSpace(newEntry.ProxyURL) {
+		details = append(details, "proxy-url updated")
+	}
 	if openAICompatConnectionPoolChanged(oldEntry, newEntry) {
 		details = append(details, "connection-pool updated")
 	}

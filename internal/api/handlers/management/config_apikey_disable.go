@@ -179,8 +179,12 @@ func toggleConfigAPIKeyExcludedAll(cfg *config.Config, auth *coreauth.Auth, disa
 		base := strings.TrimSpace(compat.BaseURL)
 		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
 		if len(compat.APIKeyEntries) == 0 {
+			proxyURL := synthesizer.OpenAICompatProxyURL(compat, nil)
 			effectivePool := synthesizer.OpenAICompatConnectionPool(compat, nil)
 			idParts := []string{base}
+			if proxyURL != "" {
+				idParts = append(idParts, proxyURL)
+			}
 			if poolID := config.FormatConnectionPoolDedupID(effectivePool); poolID != "" {
 				idParts = append(idParts, poolID)
 			}
@@ -194,7 +198,7 @@ func toggleConfigAPIKeyExcludedAll(cfg *config.Config, auth *coreauth.Auth, disa
 		for j := range compat.APIKeyEntries {
 			entry := &compat.APIKeyEntries[j]
 			key := strings.TrimSpace(entry.APIKey)
-			proxyURL := strings.TrimSpace(entry.ProxyURL)
+			proxyURL := synthesizer.OpenAICompatProxyURL(compat, entry)
 			effectivePool := synthesizer.OpenAICompatConnectionPool(compat, entry)
 			idParts := []string{key, base, proxyURL}
 			if poolID := config.FormatConnectionPoolDedupID(effectivePool); poolID != "" {

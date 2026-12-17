@@ -762,6 +762,49 @@ func TestConfigSynthesizer_OpenAICompat(t *testing.T) {
 	}
 }
 
+func TestConfigSynthesizer_OpenAICompat_GroupProxyURLInheritance(t *testing.T) {
+	synth := NewConfigSynthesizer()
+	ctx := &SynthesisContext{
+		Config: &config.Config{
+			OpenAICompatibility: []config.OpenAICompatibility{
+				{
+					Name:     "deepseek",
+					BaseURL:  "https://api.deepseek.com",
+					ProxyURL: "direct",
+					APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+						{APIKey: "key-inherit"},
+						{APIKey: "key-override", ProxyURL: "http://proxy.override.invalid:8080"},
+					},
+				},
+				{
+					Name:     "keyless-direct",
+					BaseURL:  "https://keyless.example.invalid",
+					ProxyURL: "direct",
+				},
+			},
+		},
+		Now:         time.Now(),
+		IDGenerator: NewStableIDGenerator(),
+	}
+
+	auths, err := synth.Synthesize(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(auths) != 3 {
+		t.Fatalf("expected 3 auths, got %d", len(auths))
+	}
+	if auths[0].ProxyURL != "direct" {
+		t.Fatalf("auths[0].ProxyURL = %q, want %q", auths[0].ProxyURL, "direct")
+	}
+	if auths[1].ProxyURL != "http://proxy.override.invalid:8080" {
+		t.Fatalf("auths[1].ProxyURL = %q, want %q", auths[1].ProxyURL, "http://proxy.override.invalid:8080")
+	}
+	if auths[2].ProxyURL != "direct" {
+		t.Fatalf("auths[2].ProxyURL = %q, want %q", auths[2].ProxyURL, "direct")
+	}
+}
+
 func TestConfigSynthesizer_OpenAICompat_UsesNamespacedProviderKey(t *testing.T) {
 	synth := NewConfigSynthesizer()
 	ctx := &SynthesisContext{

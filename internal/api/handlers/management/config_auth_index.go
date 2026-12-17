@@ -53,6 +53,7 @@ type openAICompatibilityWithAuthIndex struct {
 	Disabled              bool                                     `json:"disabled"`
 	Prefix                string                                   `json:"prefix,omitempty"`
 	BaseURL               string                                   `json:"base-url"`
+	ProxyURL              string                                   `json:"proxy-url,omitempty"`
 	APIKeyEntries         []openAICompatibilityAPIKeyWithAuthIndex `json:"api-key-entries,omitempty"`
 	Models                []config.OpenAICompatibilityModel        `json:"models,omitempty"`
 	Headers               map[string]string                        `json:"headers,omitempty"`
@@ -915,6 +916,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			Disabled:              entry.Disabled,
 			Prefix:                entry.Prefix,
 			BaseURL:               entry.BaseURL,
+			ProxyURL:              entry.ProxyURL,
 			Models:                entry.Models,
 			Headers:               entry.Headers,
 			SupportPromptCacheKey: entry.SupportPromptCacheKey,
@@ -925,6 +927,9 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 		}
 		if len(entry.APIKeyEntries) == 0 {
 			idParts := []string{entry.BaseURL}
+			if proxyURL := synthesizer.OpenAICompatProxyURL(&entry, nil); proxyURL != "" {
+				idParts = append(idParts, proxyURL)
+			}
 			if poolID := config.FormatConnectionPoolDedupID(synthesizer.OpenAICompatConnectionPool(&entry, nil)); poolID != "" {
 				idParts = append(idParts, poolID)
 			}
@@ -934,7 +939,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			response.APIKeyEntries = make([]openAICompatibilityAPIKeyWithAuthIndex, len(entry.APIKeyEntries))
 			for j := range entry.APIKeyEntries {
 				apiKeyEntry := entry.APIKeyEntries[j]
-				idParts := []string{apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL}
+				idParts := []string{apiKeyEntry.APIKey, entry.BaseURL, synthesizer.OpenAICompatProxyURL(&entry, &apiKeyEntry)}
 				if poolID := config.FormatConnectionPoolDedupID(synthesizer.OpenAICompatConnectionPool(&entry, &apiKeyEntry)); poolID != "" {
 					idParts = append(idParts, poolID)
 				}
