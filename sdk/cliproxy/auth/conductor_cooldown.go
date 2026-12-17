@@ -2154,6 +2154,13 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 						state.Unavailable = false
 						state.Quota.Exceeded = false
 					}
+					if isForceResult && result.RetryAfter != nil && *result.RetryAfter > 0 && !isTOSViolationResultError(result.Error) {
+						forcedMin := now.Add(*result.RetryAfter).Round(0)
+						if state.NextRetryAfter.Before(forcedMin) {
+							state.NextRetryAfter = forcedMin
+							state.Unavailable = true
+						}
+					}
 					if isForceResult && state.NextRetryAfter.IsZero() {
 						state.NextRetryAfter = now.Add(transientErrorCooldown)
 						state.Unavailable = true
@@ -5000,6 +5007,13 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 			}
 			auth.NextRetryAfter = recoverableFailureRetryAfter(now, disableCooling)
 			auth.Unavailable = !auth.NextRetryAfter.IsZero()
+		}
+	}
+	if isForceAuth && retryAfter != nil && *retryAfter > 0 && !isTOSViolationResultError(resultErr) {
+		forcedMin := now.Add(*retryAfter).Round(0)
+		if auth.NextRetryAfter.Before(forcedMin) {
+			auth.NextRetryAfter = forcedMin
+			auth.Unavailable = true
 		}
 	}
 	if isForceAuth && auth.NextRetryAfter.IsZero() {

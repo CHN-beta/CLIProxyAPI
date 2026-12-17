@@ -684,6 +684,8 @@ upstream:
 #             - "^context_length_exceeded"
 #           action: "stop"     # "stop" (return error, no cooling), "stop-and-cooldown" (return error and cool down),
 #                              # "continue" (try next credential, no cooling), "continue-and-cooldown" (try next credential and cool down)
+#           cooldown: "1h"     # optional: minimum cooldown duration (Go duration string) for *-and-cooldown actions
+#           credential-scope: false # optional: cool down the whole credential across all models for *-and-cooldown actions
 #       base-url: "https://generativelanguage.googleapis.com"
 #       allow-vertex-signatures: false # optional: preserve Vertex bare-Tink thought signatures for Vertex-backed relays serving AI Studio paths
 #       headers:

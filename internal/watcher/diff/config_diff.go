@@ -615,7 +615,12 @@ func equalRequestScopedErrorRules(a, b []config.RequestScopedErrorRule) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Status != b[i].Status || a[i].Action != b[i].Action || !equalStringSlices(a[i].Match, b[i].Match) || !equalStringSlices(a[i].MatchRegexr, b[i].MatchRegexr) {
+		if a[i].Status != b[i].Status ||
+			a[i].Action != b[i].Action ||
+			strings.TrimSpace(a[i].Cooldown) != strings.TrimSpace(b[i].Cooldown) ||
+			a[i].CredentialScope != b[i].CredentialScope ||
+			!equalStringSlices(a[i].Match, b[i].Match) ||
+			!equalStringSlices(a[i].MatchRegexr, b[i].MatchRegexr) {
 			return false
 		}
 	}

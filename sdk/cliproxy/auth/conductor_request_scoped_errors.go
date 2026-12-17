@@ -232,8 +232,10 @@ func cloneRequestScopedErrorRules(rules []internalconfig.RequestScopedErrorRule)
 	out := make([]internalconfig.RequestScopedErrorRule, len(rules))
 	for i, r := range rules {
 		out[i] = internalconfig.RequestScopedErrorRule{
-			Status: r.Status,
-			Action: r.Action,
+			Status:          r.Status,
+			Action:          r.Action,
+			Cooldown:        r.Cooldown,
+			CredentialScope: r.CredentialScope,
 		}
 		if len(r.Match) > 0 {
 			out[i].Match = append([]string(nil), r.Match...)
@@ -251,10 +253,9 @@ func ResolveRequestScopedErrorRules(auth *Auth, cfg *internalconfig.Config) []in
 	return cloneRequestScopedErrorRules(extractRequestScopedErrorRules(auth, cfg))
 }
 
-// MatchRequestScopedErrorRules evaluates an error against a pre-resolved rule list.
-func MatchRequestScopedErrorRules(rules []internalconfig.RequestScopedErrorRule, err error) (string, bool) {
+func matchRequestScopedErrorRule(rules []internalconfig.RequestScopedErrorRule, err error) (internalconfig.RequestScopedErrorRule, string, bool) {
 	if err == nil || len(rules) == 0 || cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
-		return "", false
+		return internalconfig.RequestScopedErrorRule{}, "", false
 	}
 
 	statusCode := statusCodeFromError(err)
@@ -295,13 +296,19 @@ func MatchRequestScopedErrorRules(rules []internalconfig.RequestScopedErrorRule,
 			RequestScopedActionStopAndCooldown,
 			RequestScopedActionContinue,
 			RequestScopedActionContinueAndCooldown:
-			return action, true
+			return rule, action, true
 		default:
 			continue
 		}
 	}
 
-	return "", false
+	return internalconfig.RequestScopedErrorRule{}, "", false
+}
+
+// MatchRequestScopedErrorRules evaluates an error against a pre-resolved rule list.
+func MatchRequestScopedErrorRules(rules []internalconfig.RequestScopedErrorRule, err error) (string, bool) {
+	_, action, ok := matchRequestScopedErrorRule(rules, err)
+	return action, ok
 }
 
 // extractRequestScopedErrorRules retrieves the configured RequestScopedErrorRule list for an auth.
@@ -440,17 +447,26 @@ func MatchRequestScopedErrorAction(auth *Auth, err error, cfg *internalconfig.Co
 	return matchRequestScopedErrorAction(auth, err, cfg)
 }
 
-func matchRequestScopedErrorAction(auth *Auth, err error, cfg *internalconfig.Config) (string, bool) {
+func matchRequestScopedErrorRuleForAuth(auth *Auth, err error, cfg *internalconfig.Config) (internalconfig.RequestScopedErrorRule, string, bool) {
 	if err == nil || cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
-		return "", false
+		return internalconfig.RequestScopedErrorRule{}, "", false
 	}
 	if _, rejected := errors.AsType[antigravityTargetRejectedError](err); rejected {
-		return "", false
+		return internalconfig.RequestScopedErrorRule{}, "", false
 	}
-	return MatchRequestScopedErrorRules(extractRequestScopedErrorRules(auth, cfg), err)
+	return matchRequestScopedErrorRule(extractRequestScopedErrorRules(auth, cfg), err)
+}
+
+func matchRequestScopedErrorAction(auth *Auth, err error, cfg *internalconfig.Config) (string, bool) {
+	_, action, ok := matchRequestScopedErrorRuleForAuth(auth, err, cfg)
+	return action, ok
 }
 
 func applyRequestScopedActionToResult(err error, action string, okAction bool, result *Result) {
+	applyRequestScopedRuleToResult(err, internalconfig.RequestScopedErrorRule{}, action, okAction, result)
+}
+
+func applyRequestScopedRuleToResult(err error, rule internalconfig.RequestScopedErrorRule, action string, okAction bool, result *Result) {
 	if result == nil || result.Error == nil {
 		return
 	}
@@ -487,6 +503,15 @@ func applyRequestScopedActionToResult(err error, action string, okAction bool, r
 		result.Error.Code = ErrorCodeRequestScoped
 	} else if action == RequestScopedActionStopAndCooldown || action == RequestScopedActionContinueAndCooldown {
 		result.Error.Code = ErrorCodeForceCooldown
+		if cooldown, okCooldown := rule.CooldownDuration(); okCooldown {
+			if result.RetryAfter == nil || *result.RetryAfter < cooldown {
+				d := cooldown
+				result.RetryAfter = &d
+			}
+		}
+		if rule.CredentialScope {
+			result.CredentialScope = true
+		}
 	}
 }
 
@@ -497,8 +522,8 @@ func (m *Manager) ApplyRequestScopedErrorResult(ctx context.Context, auth *Auth,
 	if m != nil {
 		cfg = m.requestScopedErrorConfig(ctx)
 	}
-	action, okAction := matchRequestScopedErrorAction(auth, err, cfg)
-	applyRequestScopedActionToResult(err, action, okAction, result)
+	rule, action, okAction := matchRequestScopedErrorRuleForAuth(auth, err, cfg)
+	applyRequestScopedRuleToResult(err, rule, action, okAction, result)
 	return action, okAction
 }
 

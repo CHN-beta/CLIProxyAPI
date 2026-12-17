@@ -285,11 +285,19 @@ func sanitizeRequestScopedErrorRules(rules []RequestScopedErrorRule) []RequestSc
 		if r.Status <= 0 || (len(match) == 0 && len(matchRegexr) == 0) || action == "" {
 			continue
 		}
+		cooldown := strings.TrimSpace(r.Cooldown)
+		if cooldown != "" {
+			if d, errParse := time.ParseDuration(cooldown); errParse != nil || d <= 0 {
+				cooldown = ""
+			}
+		}
 		clean = append(clean, RequestScopedErrorRule{
-			Status:      r.Status,
-			Match:       match,
-			MatchRegexr: matchRegexr,
-			Action:      action,
+			Status:          r.Status,
+			Match:           match,
+			MatchRegexr:     matchRegexr,
+			Action:          action,
+			Cooldown:        cooldown,
+			CredentialScope: r.CredentialScope,
 		})
 	}
 	if len(clean) == 0 {

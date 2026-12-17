@@ -197,3 +197,59 @@ api-keys:
 		t.Fatalf("unexpected overridden vertex rule: %+v", overrideRules[0])
 	}
 }
+
+func TestParseConfigRequestScopedErrors_CooldownAndCredentialScope(t *testing.T) {
+	const yamlConfig = `
+config-version: 8
+api-keys:
+  gemini:
+    - name: openox-gemini
+      base-url: https://cn.openox.net
+      request-scoped-errors:
+        - status: 429
+          match:
+            - "DAILY_LIMIT_EXCEEDED"
+          action: "continue-and-cooldown"
+          cooldown: "1h"
+          credential-scope: true
+        - status: 429
+          match:
+            - "BAD_DURATION"
+          action: "continue-and-cooldown"
+          cooldown: "not-a-duration"
+      keys:
+        - api-key: openox-key-1
+`
+
+	cfg, errParse := ParseConfigBytes([]byte(yamlConfig))
+	if errParse != nil {
+		t.Fatalf("ParseConfigBytes() error = %v", errParse)
+	}
+	if len(cfg.GeminiKey) != 1 {
+		t.Fatalf("gemini-api-key len = %d, want 1", len(cfg.GeminiKey))
+	}
+	rules := cfg.GeminiKey[0].RequestScopedErrors
+	if len(rules) != 2 {
+		t.Fatalf("gemini[0].request-scoped-errors len = %d, want 2", len(rules))
+	}
+	if rules[0].Cooldown != "1h" || !rules[0].CredentialScope {
+		t.Fatalf("unexpected rule[0]: %+v", rules[0])
+	}
+	if d, ok := rules[0].CooldownDuration(); !ok || d != 3600*1e9 {
+		t.Fatalf("rule[0].CooldownDuration() = (%v, %v), want (1h, true)", d, ok)
+	}
+	if _, ok := rules[1].CooldownDuration(); ok {
+		t.Fatalf("rule[1].CooldownDuration() unexpectedly succeeded for invalid duration: %+v", rules[1])
+	}
+
+	sanitized := sanitizeRequestScopedErrorRules(rules)
+	if len(sanitized) != 2 {
+		t.Fatalf("sanitized len = %d, want 2", len(sanitized))
+	}
+	if sanitized[0].Cooldown != "1h" || !sanitized[0].CredentialScope {
+		t.Fatalf("unexpected sanitized[0]: %+v", sanitized[0])
+	}
+	if sanitized[1].Cooldown != "" {
+		t.Fatalf("expected invalid cooldown to be cleared on sanitize, got %q", sanitized[1].Cooldown)
+	}
+}

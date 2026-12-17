@@ -2747,8 +2747,7 @@ func (m *Manager) handleAntigravityCreditsPrepareError(creditsCtx context.Contex
 	if isCredentialScopedError(errPrepare) {
 		result.CredentialScope = true
 	}
-	action, okAction := matchRequestScopedErrorAction(c.auth, errPrepare, m.requestScopedErrorConfig(creditsCtx))
-	applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
+	action, okAction := m.ApplyRequestScopedErrorResult(creditsCtx, c.auth, errPrepare, &result)
 	m.MarkResult(creditsCtx, result)
 	if isRequestTerminatedError(errPrepare) || isRequestStopError(errPrepare) || isTerminalRequestStopErrorForProvider(c.provider, errPrepare) || isTOSViolationErrorForProvider(c.provider, errPrepare) || isTOSViolationResultError(result.Error) {
 		if !isRequestStopError(errPrepare) && isAntigravityTerminalPolicyStopError(c.provider, errPrepare) {
@@ -2927,8 +2926,7 @@ func (m *Manager) tryAntigravityCreditsExecuteCandidates(ctx context.Context, re
 				if isCredentialScopedError(errExec) {
 					result.CredentialScope = true
 				}
-				action, okAction := matchRequestScopedErrorAction(c.auth, errExec, m.requestScopedErrorConfig(creditsCtx))
-				applyRequestScopedActionToResult(errExec, action, okAction, &result)
+				action, okAction := m.ApplyRequestScopedErrorResult(creditsCtx, c.auth, errExec, &result)
 				m.MarkResult(creditsCtx, result)
 				if isRequestTerminatedError(errExec) || isRequestStopError(errExec) || isTerminalRequestStopErrorForProvider(c.provider, errExec) || isTOSViolationErrorForProvider(c.provider, errExec) || isTOSViolationResultError(result.Error) {
 					if !isRequestStopError(errExec) && isAntigravityTerminalPolicyStopError(c.provider, errExec) {

@@ -1426,3 +1426,176 @@ func TestRequestScopedErrors_VertexResolvedFromManagerConfig(t *testing.T) {
 		t.Fatalf("vertex OAuth resolved rules = %#v, want %#v", resolvedOAuth, oauthRules)
 	}
 }
+
+func TestRequestScopedErrors_ContinueAndCooldown_CustomCooldownAndCredentialScope(t *testing.T) {
+	previous := quotaCooldownDisabled.Load()
+	quotaCooldownDisabled.Store(false)
+	t.Cleanup(func() { quotaCooldownDisabled.Store(previous) })
+
+	m := NewManager(nil, nil, nil)
+
+	auth1 := &Auth{
+		ID:         "auth-gemini-openox",
+		Provider:   "gemini",
+		Status:     StatusActive,
+		Attributes: map[string]string{"priority": "10"},
+		Metadata: map[string]any{
+			"request_scoped_errors": []internalconfig.RequestScopedErrorRule{
+				{
+					Status:          http.StatusTooManyRequests,
+					Match:           []string{"DAILY_LIMIT_EXCEEDED"},
+					Action:          RequestScopedActionContinueAndCooldown,
+					Cooldown:        "1h",
+					CredentialScope: true,
+				},
+			},
+		},
+	}
+	auth2 := &Auth{
+		ID:         "auth-gemini-fallback",
+		Provider:   "gemini",
+		Status:     StatusActive,
+		Attributes: map[string]string{"priority": "0"},
+	}
+	reg := registry.GetGlobalRegistry()
+	models := []*registry.ModelInfo{{ID: "gemini-4-hydrogen"}, {ID: "gemini-4-carbon"}}
+	reg.RegisterClient(auth1.ID, "gemini", models)
+	reg.RegisterClient(auth2.ID, "gemini", models)
+	t.Cleanup(func() {
+		reg.UnregisterClient(auth1.ID)
+		reg.UnregisterClient(auth2.ID)
+	})
+
+	if _, err := m.Register(context.Background(), auth1); err != nil {
+		t.Fatalf("register auth1: %v", err)
+	}
+	if _, err := m.Register(context.Background(), auth2); err != nil {
+		t.Fatalf("register auth2: %v", err)
+	}
+
+	auth1Calls := 0
+	auth2Calls := 0
+	exec := &mockCustomErrorExecutor{
+		identifier: "gemini",
+		executeFn: func(ctx context.Context, auth *Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+			if auth.ID == auth1.ID {
+				auth1Calls++
+				return cliproxyexecutor.Response{}, customStatusError{
+					code: http.StatusTooManyRequests,
+					msg:  `{"error":{"code":429,"message":"error: code=429 reason=\"DAILY_LIMIT_EXCEEDED\" message=\"daily usage limit exceeded\"","status":"RESOURCE_EXHAUSTED"}}`,
+				}
+			}
+			auth2Calls++
+			return cliproxyexecutor.Response{Payload: []byte(`{"ok":true}`)}, nil
+		},
+	}
+	m.RegisterExecutor(exec)
+
+	before := time.Now()
+	resp, errExec := m.Execute(context.Background(), []string{"gemini"}, cliproxyexecutor.Request{Model: "gemini-4-hydrogen"}, cliproxyexecutor.Options{})
+	if errExec != nil {
+		t.Fatalf("first Execute() error = %v", errExec)
+	}
+	if string(resp.Payload) != `{"ok":true}` {
+		t.Fatalf("unexpected response: %s", string(resp.Payload))
+	}
+	if auth1Calls != 1 || auth2Calls != 1 {
+		t.Fatalf("calls after first request: auth1=%d auth2=%d, want 1, 1", auth1Calls, auth2Calls)
+	}
+
+	a1, ok1 := m.GetByID(auth1.ID)
+	if !ok1 || !a1.Unavailable {
+		t.Fatalf("expected auth1 unavailable, got ok=%v unavailable=%v", ok1, a1.Unavailable)
+	}
+	if a1.NextRetryAfter.Before(before.Add(59 * time.Minute)) {
+		t.Fatalf("auth1.NextRetryAfter = %v, want at least 1h from %v", a1.NextRetryAfter, before)
+	}
+	if a1.Quota.Reason != "credential_quota" {
+		t.Fatalf("auth1.Quota.Reason = %q, want credential_quota", a1.Quota.Reason)
+	}
+
+	// A subsequent request for a sibling model must skip auth1 while its credential-scoped cooldown is active.
+	_, errExec2 := m.Execute(context.Background(), []string{"gemini"}, cliproxyexecutor.Request{Model: "gemini-4-carbon"}, cliproxyexecutor.Options{})
+	if errExec2 != nil {
+		t.Fatalf("second Execute() error = %v", errExec2)
+	}
+	if auth1Calls != 1 || auth2Calls != 2 {
+		t.Fatalf("calls after sibling model request: auth1=%d auth2=%d, want 1, 2", auth1Calls, auth2Calls)
+	}
+}
+
+func TestRequestScopedErrors_CustomCooldownNon429AndCredentialScope(t *testing.T) {
+	previous := quotaCooldownDisabled.Load()
+	quotaCooldownDisabled.Store(false)
+	t.Cleanup(func() { quotaCooldownDisabled.Store(previous) })
+
+	m := NewManager(nil, nil, nil)
+	auth1 := &Auth{
+		ID:         "auth-gemini-non429",
+		Provider:   "gemini",
+		Status:     StatusActive,
+		Attributes: map[string]string{"priority": "10"},
+		Metadata: map[string]any{
+			"request_scoped_errors": []internalconfig.RequestScopedErrorRule{
+				{
+					Status:          http.StatusBadRequest,
+					Match:           []string{"account_quota_depleted"},
+					Action:          RequestScopedActionContinueAndCooldown,
+					Cooldown:        "45m",
+					CredentialScope: true,
+				},
+			},
+		},
+	}
+	auth2 := &Auth{
+		ID:         "auth-gemini-non429-fallback",
+		Provider:   "gemini",
+		Status:     StatusActive,
+		Attributes: map[string]string{"priority": "0"},
+	}
+	reg := registry.GetGlobalRegistry()
+	models := []*registry.ModelInfo{{ID: "gemini-4-hydrogen"}, {ID: "gemini-4-carbon"}}
+	reg.RegisterClient(auth1.ID, "gemini", models)
+	reg.RegisterClient(auth2.ID, "gemini", models)
+	t.Cleanup(func() {
+		reg.UnregisterClient(auth1.ID)
+		reg.UnregisterClient(auth2.ID)
+	})
+	if _, err := m.Register(context.Background(), auth1); err != nil {
+		t.Fatalf("register auth1: %v", err)
+	}
+	if _, err := m.Register(context.Background(), auth2); err != nil {
+		t.Fatalf("register auth2: %v", err)
+	}
+
+	auth1Calls := 0
+	exec := &mockCustomErrorExecutor{
+		identifier: "gemini",
+		executeFn: func(ctx context.Context, auth *Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+			if auth.ID == auth1.ID {
+				auth1Calls++
+				return cliproxyexecutor.Response{}, customStatusError{
+					code: http.StatusBadRequest,
+					msg:  `{"error":{"message":"account_quota_depleted"}}`,
+				}
+			}
+			return cliproxyexecutor.Response{Payload: []byte(`{"ok":true}`)}, nil
+		},
+	}
+	m.RegisterExecutor(exec)
+
+	before := time.Now()
+	if _, errExec := m.Execute(context.Background(), []string{"gemini"}, cliproxyexecutor.Request{Model: "gemini-4-hydrogen"}, cliproxyexecutor.Options{}); errExec != nil {
+		t.Fatalf("first Execute() error = %v", errExec)
+	}
+	a1, ok1 := m.GetByID(auth1.ID)
+	if !ok1 || a1.NextRetryAfter.Before(before.Add(44*time.Minute)) {
+		t.Fatalf("auth1.NextRetryAfter = %v, want at least 45m from %v", a1.NextRetryAfter, before)
+	}
+	if _, errExec2 := m.Execute(context.Background(), []string{"gemini"}, cliproxyexecutor.Request{Model: "gemini-4-carbon"}, cliproxyexecutor.Options{}); errExec2 != nil {
+		t.Fatalf("second Execute() error = %v", errExec2)
+	}
+	if auth1Calls != 1 {
+		t.Fatalf("auth1Calls = %d, want 1 (sibling model must skip cooled credential)", auth1Calls)
+	}
+}

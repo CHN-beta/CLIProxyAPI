@@ -24,6 +24,25 @@ type RequestScopedErrorRule struct {
 	MatchRegexr []string `yaml:"match-regexr,omitempty" json:"match-regexr,omitempty"`
 	// Action specifies the handling behavior: "stop", "stop-and-cooldown", "continue", "continue-and-cooldown".
 	Action string `yaml:"action,omitempty" json:"action,omitempty"`
+	// Cooldown optionally sets a minimum cooldown duration (Go duration string, e.g. "1h")
+	// when Action triggers a cooldown ("stop-and-cooldown" or "continue-and-cooldown").
+	Cooldown string `yaml:"cooldown,omitempty" json:"cooldown,omitempty"`
+	// CredentialScope marks the matched failure as credential-scoped when Action triggers
+	// a cooldown, cooling down the entire credential across all models instead of only the requested model.
+	CredentialScope bool `yaml:"credential-scope,omitempty" json:"credential-scope,omitempty"`
+}
+
+// CooldownDuration parses Cooldown as a positive Go duration.
+func (r RequestScopedErrorRule) CooldownDuration() (time.Duration, bool) {
+	raw := strings.TrimSpace(r.Cooldown)
+	if raw == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 // PluginsConfig holds dynamic plugin system settings.

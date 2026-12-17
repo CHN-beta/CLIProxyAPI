@@ -1649,8 +1649,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			if isCredentialScopedError(errPrepare) {
 				result.CredentialScope = true
 			}
-			action, okAction := matchRequestScopedErrorAction(auth, errPrepare, m.requestScopedErrorConfig(execCtx))
-			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
+			action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errPrepare, &result)
 			m.MarkResult(execCtx, result)
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
@@ -1797,8 +1796,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				} else if auth != nil && isAntigravityRetryDelayCeilingExceeded(provider, result.RetryAfter) {
 					recordRequestRetryRefusedAuth(ctx, auth.ID)
 				}
-				action, okAction := matchRequestScopedErrorAction(auth, errExec, m.requestScopedErrorConfig(execCtx))
-				applyRequestScopedActionToResult(errExec, action, okAction, &result)
+				action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errExec, &result)
 				if okAction && !isRequestStopError(errExec) && !isAntigravityTerminalPolicyStopError(provider, errExec) && !isRequestScopedStop(action, okAction) {
 					errExec = wrapRequestScopedContinueError(errExec)
 				}
@@ -1987,8 +1985,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			if isCredentialScopedError(errPrepare) {
 				result.CredentialScope = true
 			}
-			action, okAction := matchRequestScopedErrorAction(auth, errPrepare, m.requestScopedErrorConfig(execCtx))
-			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
+			action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errPrepare, &result)
 			m.MarkResult(execCtx, result)
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
@@ -2130,8 +2127,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 				} else if auth != nil && isAntigravityRetryDelayCeilingExceeded(provider, result.RetryAfter) {
 					recordRequestRetryRefusedAuth(ctx, auth.ID)
 				}
-				action, okAction := matchRequestScopedErrorAction(auth, errExec, m.requestScopedErrorConfig(execCtx))
-				applyRequestScopedActionToResult(errExec, action, okAction, &result)
+				action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errExec, &result)
 				// Some Anthropic-compatible upstreams and plugin executors do not
 				// implement count_tokens and return a generic endpoint 404 or an
 				// explicit 501 / unsupported-capability error. Record the failure
@@ -2524,8 +2520,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			if isCredentialScopedError(errPrepare) {
 				result.CredentialScope = true
 			}
-			action, okAction := matchRequestScopedErrorAction(auth, errPrepare, m.requestScopedErrorConfig(execCtx))
-			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
+			action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errPrepare, &result)
 			if selection != nil {
 				m.reportHomeResult(execCtx, result, auth)
 				releaseAttempt()

@@ -318,8 +318,7 @@ func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req c
 			if isCredentialScopedError(errPrepare) {
 				result.CredentialScope = true
 			}
-			action, okAction := matchRequestScopedErrorAction(auth, errPrepare, m.requestScopedErrorConfig(execCtx))
-			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
+			action, okAction := m.ApplyRequestScopedErrorResult(execCtx, auth, errPrepare, &result)
 			m.reportHomeResult(execCtx, result, auth)
 			releaseAttempt()
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
@@ -496,8 +495,7 @@ func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req c
 			} else if auth != nil && isAntigravityRetryDelayCeilingExceeded(selection.Provider, result.RetryAfter) {
 				recordRequestRetryRefusedAuth(ctx, auth.ID)
 			}
-			action, okAction := matchRequestScopedErrorAction(preparedAuth, errExecute, m.requestScopedErrorConfig(execCtx))
-			applyRequestScopedActionToResult(errExecute, action, okAction, &result)
+			action, okAction := m.ApplyRequestScopedErrorResult(execCtx, preparedAuth, errExecute, &result)
 			if errCtx := execCtx.Err(); errCtx != nil {
 				releaseAttempt()
 				selection.End("attempt_canceled")
